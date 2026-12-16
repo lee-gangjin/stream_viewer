@@ -373,7 +373,12 @@ unsafe impl Sync for MpvRenderBridge {}
 
 impl MpvRenderBridge {
     /// Draw the latest video frame into the given egui viewport rect using an offscreen FBO + blit.
-    pub fn paint(&self, gl: &glow::Context, vp: egui::epaint::ViewportInPixels) {
+    pub fn paint(
+        &self,
+        gl: &glow::Context,
+        vp: egui::epaint::ViewportInPixels,
+        clip: egui::epaint::ViewportInPixels,
+    ) {
         if vp.width_px <= 0 || vp.height_px <= 0 {
             return;
         }
@@ -410,12 +415,10 @@ impl MpvRenderBridge {
 
         if (update_flags & MPV_RENDER_UPDATE_FRAME) != 0 || recreate {
             unsafe {
-                // Disable scissor while mpv renders into the offscreen FBO (0..target_w, 0..target_h)
-                // so egui's screen-space scissor does not clip the offscreen target.
-                let was_scissor = gl.is_enabled(glow::SCISSOR_TEST);
-                if was_scissor {
-                    gl.disable(glow::SCISSOR_TEST);
-                }
+                // Render into the offscreen FBO (0..target_w, 0..target_h) with full viewport
+                // and no screen-space scissor so mpv draws the complete unclipped frame.
+                gl.viewport(0, 0, target_w, target_h);
+                gl.disable(glow::SCISSOR_TEST);
 
                 let fbo_raw = video_fbo.fbo.0.get() as c_int;
                 let mut fbo_param = mpv_opengl_fbo {
@@ -445,14 +448,25 @@ impl MpvRenderBridge {
                     },
                 ];
                 (self.api.mpv_render_context_render)(self.render_ctx, params.as_mut_ptr());
-
-                if was_scissor {
-                    gl.enable(glow::SCISSOR_TEST);
-                }
             }
         }
 
         unsafe {
+            // Restore egui's exact clip scissor (mpv_render_context_render overwrites glScissor).
+            gl.enable(glow::SCISSOR_TEST);
+            gl.scissor(
+                clip.left_px,
+                clip.from_bottom_px,
+                clip.width_px.max(0),
+                clip.height_px.max(0),
+            );
+
+            let blit_filter = if target_w == vp.width_px && target_h == vp.height_px {
+                glow::NEAREST
+            } else {
+                glow::LINEAR
+            };
+
             gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(video_fbo.fbo));
             gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, None);
             gl.blit_framebuffer(
@@ -465,7 +479,7 @@ impl MpvRenderBridge {
                 vp.left_px + vp.width_px,
                 vp.from_bottom_px + vp.height_px,
                 glow::COLOR_BUFFER_BIT,
-                glow::LINEAR,
+                blit_filter,
             );
             gl.bind_framebuffer(glow::READ_FRAMEBUFFER, None);
             (self.api.mpv_render_context_report_swap)(self.render_ctx);
@@ -510,6 +524,10 @@ impl MpvPlayer {
             ("vo", "libmpv"),
             ("hwdec", "auto-safe"),
             ("profile", "low-latency"),
+            ("framedrop", "vo"),
+            ("scale", "spline36"),
+            ("dscale", "mitchell"),
+            ("cscale", "spline36"),
             ("cache", "yes"),
             ("demuxer-max-bytes", "16MiB"),
             ("demuxer-max-back-bytes", "4MiB"),
@@ -549,6 +567,8 @@ impl MpvPlayer {
             (8, "demuxer-cache-duration", MPV_FORMAT_DOUBLE),
             (9, "track-list/count", MPV_FORMAT_INT64),
             (10, "vid", MPV_FORMAT_STRING),
+            (11, "container-fps", MPV_FORMAT_DOUBLE),
+            (12, "video-params/fps", MPV_FORMAT_DOUBLE),
         ] {
             let cprop = CString::new(prop)?;
             unsafe { (api.mpv_observe_property)(handle, id, cprop.as_ptr(), fmt) };
@@ -624,11 +644,18 @@ impl MpvPlayer {
                         MPV_EVENT_SHUTDOWN => break,
                         MPV_EVENT_FILE_LOADED => {
                             let tracks = read_video_tracks(&api_bg, h);
+                            let initial_fps = get_prop_f64(&api_bg, h, "video-params/fps")
+                                .or_else(|| get_prop_f64(&api_bg, h, "container-fps"))
+                                .filter(|v| *v > 0.5)
+                                .unwrap_or(0.0);
                             let mut st = state_bg.lock();
                             st.has_video = true;
                             st.buffering = false;
                             st.last_error = None;
                             st.tracks = tracks;
+                            if initial_fps > 0.0 {
+                                st.fps = initial_fps;
+                            }
                             ctx_bg.request_repaint();
                         }
                         MPV_EVENT_END_FILE => {
@@ -862,7 +889,9 @@ fn refresh_observed_state(
             }
         }
         7 => {
-            if let Some(v) = get_prop_f64(api, h, "estimated-vf-fps") {
+            if let Some(v) = get_prop_f64(api, h, "estimated-vf-fps")
+                && v > 0.5
+            {
                 state.lock().fps = v;
             }
         }
@@ -874,6 +903,23 @@ fn refresh_observed_state(
         9 | 10 => {
             let tracks = read_video_tracks(api, h);
             state.lock().tracks = tracks;
+        }
+        11 => {
+            if let Some(v) = get_prop_f64(api, h, "container-fps")
+                && v > 0.5
+            {
+                let mut st = state.lock();
+                if st.fps <= 0.5 {
+                    st.fps = v;
+                }
+            }
+        }
+        12 => {
+            if let Some(v) = get_prop_f64(api, h, "video-params/fps")
+                && v > 0.5
+            {
+                state.lock().fps = v;
+            }
         }
         _ => {}
     }

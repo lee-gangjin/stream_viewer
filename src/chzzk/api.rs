@@ -7,9 +7,10 @@ use ureq::tls::{TlsConfig, TlsProvider};
 
 use super::auth::NaverCookies;
 use super::models::{
-    ApiResponse, CategoriesContent, CategorySummary, ChannelDetail, FollowingLivesContent,
-    LiveDetail, LivePlayback, LiveSummary, LivesContent, ResolvedStream, SearchLivesContent,
-    UserStatus,
+    ApiResponse, CategoriesContent, CategorySummary, ChannelDetail, ChannelPageData,
+    ChannelVideosContent, FollowingLivesContent, LiveDetail, LivePlayback, LiveSummary,
+    LivesContent, ResolvedStream, SearchChannelsContent, SearchLivesContent, UserStatus,
+    VideoSummary,
 };
 
 pub const CHZZK_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -95,11 +96,12 @@ impl ChzzkClient {
         }
         let content: FollowingLivesContent =
             self.get_api("https://api.chzzk.naver.com/service/v1/channels/followings/live")?;
-        if !content.data.is_empty() {
-            Ok(content.data)
+        let items = if !content.data.is_empty() {
+            content.data
         } else {
-            Ok(content.following_list)
-        }
+            content.following_list
+        };
+        Ok(items.into_iter().map(|i| i.into_summary()).collect())
     }
 
     /// Fetch top live categories for category filter chips.
@@ -137,6 +139,49 @@ impl ChzzkClient {
             .into_iter()
             .filter_map(|item| item.into_summary())
             .collect())
+    }
+
+    /// Search channels by keyword (includes offline channels for channel page & follow).
+    pub fn search_channels(&self, keyword: &str, size: usize) -> Result<Vec<ChannelDetail>> {
+        let q = percent_encode(keyword.trim());
+        let url = format!(
+            "https://api.chzzk.naver.com/service/v1/search/channels?keyword={q}&offset=0&size={size}"
+        );
+        let content: SearchChannelsContent = self.get_api(&url)?;
+        Ok(content
+            .data
+            .into_iter()
+            .filter_map(|item| item.channel)
+            .collect())
+    }
+
+    /// Fetch full channel page data (profile, current live status if open, recent VODs).
+    pub fn fetch_channel_page(&self, channel_id: &str) -> Result<ChannelPageData> {
+        let id = parse_channel_id(channel_id)?;
+        let ch_url = format!("https://api.chzzk.naver.com/service/v1/channels/{id}");
+        let detail: ChannelDetail = self.get_api(&ch_url)?;
+
+        let live = if detail.open_live == Some(true) {
+            let live_url =
+                format!("https://api.chzzk.naver.com/service/v2/channels/{id}/live-detail");
+            self.get_api::<LiveDetail>(&live_url).ok()
+        } else {
+            None
+        };
+
+        let vid_url = format!(
+            "https://api.chzzk.naver.com/service/v1/channels/{id}/videos?sortType=LATEST&pagingType=PAGE&page=0&size=12"
+        );
+        let videos: Vec<VideoSummary> = self
+            .get_api::<ChannelVideosContent>(&vid_url)
+            .map(|c| c.data)
+            .unwrap_or_default();
+
+        Ok(ChannelPageData {
+            detail,
+            live,
+            videos,
+        })
     }
 
     /// Check whether the current logged-in user follows the channel.
@@ -321,8 +366,9 @@ fn percent_encode(input: &str) -> String {
 mod tests {
     use super::{looks_like_channel_target, parse_channel_id, percent_encode};
     use crate::chzzk::models::{
-        ApiResponse, CategoriesContent, ChannelDetail, FollowingLivesContent, LiveDetail,
-        LivePlayback, LivesContent, SearchLivesContent, UserStatus,
+        ApiResponse, CategoriesContent, ChannelDetail, ChannelVideosContent,
+        FollowingLivesContent, LiveDetail, LivePlayback, LivesContent, SearchChannelsContent,
+        SearchLivesContent, UserStatus,
     };
 
     #[test]
@@ -387,6 +433,20 @@ mod tests {
         let summary = search.content.unwrap().data.into_iter().next().unwrap().into_summary().unwrap();
         assert_eq!(summary.channel.unwrap().channel_name.as_deref(), Some("스트리머"));
 
+        let sc_json = r#"{
+            "code": 200,
+            "content": {
+                "data": [{
+                    "channel": { "channelId": "7ce8032370ac5121dcabce7bad375ced", "channelName": "풍월량", "followerCount": 259190, "openLive": true }
+                }]
+            }
+        }"#;
+        let sc: ApiResponse<SearchChannelsContent> = serde_json::from_str(sc_json).unwrap();
+        assert_eq!(
+            sc.content.unwrap().data[0].channel.as_ref().unwrap().follower_count,
+            Some(259190)
+        );
+
         let cats_json = r#"{
             "code": 200,
             "content": {
@@ -420,23 +480,32 @@ mod tests {
         let user: ApiResponse<UserStatus> = serde_json::from_str(user_json).unwrap();
         assert!(user.content.unwrap().logged_in);
 
-        let follow_json = r#"{
+        // followings/live with nested liveInfo (real Chzzk web API shape)
+        let follow_nested_json = r#"{
             "code": 200,
             "content": {
                 "followingList": [{
-                    "liveTitle": "팔로우 방송",
-                    "concurrentUserCount": 120,
-                    "channel": { "channelId": "8803cee946a9e610a76fbdee98d98c61", "channelName": "스트리머" }
+                    "channel": { "channelId": "8803cee946a9e610a76fbdee98d98c61", "channelName": "한동숙" },
+                    "liveInfo": {
+                        "liveTitle": "팔로우 방송 제목",
+                        "concurrentUserCount": 8800,
+                        "liveCategoryValue": "전략적 팀 전투",
+                        "liveImageUrl": "https://example.com/live_{type}.jpg"
+                    }
                 }]
             }
         }"#;
-        let follow: ApiResponse<FollowingLivesContent> = serde_json::from_str(follow_json).unwrap();
-        assert_eq!(follow.content.unwrap().following_list.len(), 1);
+        let follow: ApiResponse<FollowingLivesContent> = serde_json::from_str(follow_nested_json).unwrap();
+        let summary = follow.content.unwrap().following_list.into_iter().next().unwrap().into_summary();
+        assert_eq!(summary.live_title.as_deref(), Some("팔로우 방송 제목"));
+        assert_eq!(summary.concurrent_user_count, Some(8800));
+        assert_eq!(summary.channel.unwrap().channel_name.as_deref(), Some("한동숙"));
 
         let ch_json = r#"{
             "code": 200,
             "content": {
                 "channelId": "8803cee946a9e610a76fbdee98d98c61",
+                "channelDescription": "소개",
                 "personalData": { "following": { "following": true } }
             }
         }"#;
@@ -445,5 +514,14 @@ mod tests {
             ch.content.unwrap().personal_data.unwrap().following.unwrap().following,
             Some(true)
         );
+
+        let vids_json = r#"{
+            "code": 200,
+            "content": {
+                "data": [{ "videoNo": 16692285, "videoTitle": "다시보기", "duration": 37010, "readCount": 2823 }]
+            }
+        }"#;
+        let vids: ApiResponse<ChannelVideosContent> = serde_json::from_str(vids_json).unwrap();
+        assert_eq!(vids.content.unwrap().data[0].video_no, Some(16692285));
     }
 }

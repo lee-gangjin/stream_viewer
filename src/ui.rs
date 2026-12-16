@@ -10,20 +10,24 @@ use eframe::egui_glow;
 
 use crate::chzzk::api::{ChzzkClient, looks_like_channel_target};
 use crate::chzzk::auth;
-use crate::chzzk::models::{CategorySummary, LiveSummary, ResolvedStream, UserStatus};
+use crate::chzzk::models::{
+    CategorySummary, ChannelDetail, ChannelPageData, LiveSummary, ResolvedStream, UserStatus,
+    VideoSummary,
+};
 use crate::image_cache::ThumbnailCache;
 use crate::player::mpv::MpvPlayer;
 
 const ACCENT: Color32 = Color32::from_rgb(0, 255, 163);
 const BG_APP: Color32 = Color32::from_rgb(14, 15, 19);
 const BG_PANEL: Color32 = Color32::from_rgb(20, 22, 27);
-const BG_CARD: Color32 = Color32::from_rgb(26, 28, 35);
-const BG_CARD_HOVER: Color32 = Color32::from_rgb(34, 37, 46);
+const BG_CARD: Color32 = Color32::from_rgb(25, 27, 34);
+const BG_CARD_HOVER: Color32 = Color32::from_rgb(33, 36, 45);
 const BORDER_SUBTLE: Color32 = Color32::from_rgb(44, 47, 56);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MainView {
     Home,
+    Channel,
     Player,
 }
 
@@ -41,10 +45,16 @@ enum FeedMode {
     Search(String),
 }
 
+enum CardAction {
+    Play(String),
+    OpenChannel(String),
+}
+
 enum BgMessage {
     SidebarLivesLoaded(SidebarTab, Result<Vec<LiveSummary>, String>),
-    HomeLivesLoaded(Result<Vec<LiveSummary>, String>),
+    HomeFeedLoaded(Result<(Vec<LiveSummary>, Vec<ChannelDetail>), String>),
     CategoriesLoaded(Result<Vec<CategorySummary>, String>),
+    ChannelPageLoaded(Result<ChannelPageData, String>),
     StreamResolved(Result<ResolvedStream, String>),
     UserStatusLoaded(Result<UserStatus, String>),
     LoginFinished(Result<bool, String>),
@@ -74,9 +84,15 @@ pub struct ChzzkViewerApp {
     sidebar_error: Option<String>,
 
     home_lives: Vec<LiveSummary>,
+    searched_channels: Vec<ChannelDetail>,
     home_loading: bool,
     home_error: Option<String>,
     categories: Vec<CategorySummary>,
+
+    channel_page: Option<ChannelPageData>,
+    channel_loading: bool,
+    channel_error: Option<String>,
+    channel_notice: Option<String>,
 
     resolving_stream: bool,
     stream_error: Option<String>,
@@ -129,9 +145,14 @@ impl ChzzkViewerApp {
             sidebar_loading: false,
             sidebar_error: None,
             home_lives: Vec::new(),
+            searched_channels: Vec::new(),
             home_loading: false,
             home_error: None,
             categories: Vec::new(),
+            channel_page: None,
+            channel_loading: false,
+            channel_error: None,
+            channel_notice: None,
             resolving_stream: false,
             stream_error: None,
             current_stream: None,
@@ -205,6 +226,9 @@ impl ChzzkViewerApp {
         if let Some(stream) = &mut self.current_stream {
             stream.is_following = None;
         }
+        if let Some(page) = &mut self.channel_page {
+            page.detail.personal_data = None;
+        }
         if self.feed_mode == FeedMode::Following {
             self.feed_mode = FeedMode::Popular;
         }
@@ -227,6 +251,29 @@ impl ChzzkViewerApp {
             }))
             .unwrap_or_else(|_| Err("팔로우 변경 중 내부 오류가 발생했습니다.".into()));
             let _ = tx.send(BgMessage::FollowToggled(channel_id, res));
+            ctx.request_repaint();
+        });
+    }
+
+    fn open_channel_page(&mut self, channel_id: String, ctx: &egui::Context) {
+        self.view = MainView::Channel;
+        self.channel_loading = true;
+        self.channel_error = None;
+        self.channel_notice = None;
+        self.thumbs.clear_failed();
+
+        let client = Arc::clone(&self.client);
+        let tx = self.bg_tx.clone();
+        let ctx = ctx.clone();
+
+        thread::spawn(move || {
+            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                client
+                    .fetch_channel_page(&channel_id)
+                    .map_err(|e| format!("{e:#}"))
+            }))
+            .unwrap_or_else(|_| Err("채널 정보 요청 중 내부 오류가 발생했습니다.".into()));
+            let _ = tx.send(BgMessage::ChannelPageLoaded(res));
             ctx.request_repaint();
         });
     }
@@ -286,17 +333,21 @@ impl ChzzkViewerApp {
 
         thread::spawn(move || {
             let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match mode {
-                FeedMode::Popular => client.fetch_popular_lives(32),
-                FeedMode::Following => client.fetch_following_lives(),
-                FeedMode::Category(cat) => {
-                    client.fetch_category_lives(&cat.category_type, &cat.category_id, 32)
+                FeedMode::Popular => client.fetch_popular_lives(32).map(|l| (l, Vec::new())),
+                FeedMode::Following => client.fetch_following_lives().map(|l| (l, Vec::new())),
+                FeedMode::Category(cat) => client
+                    .fetch_category_lives(&cat.category_type, &cat.category_id, 32)
+                    .map(|l| (l, Vec::new())),
+                FeedMode::Search(kw) => {
+                    let lives = client.search_lives(&kw, 24)?;
+                    let channels = client.search_channels(&kw, 10).unwrap_or_default();
+                    Ok((lives, channels))
                 }
-                FeedMode::Search(kw) => client.search_lives(&kw, 32),
             }))
             .map(|r| r.map_err(|e| format!("{e:#}")))
             .unwrap_or_else(|_| Err("방송 목록 요청 중 내부 오류가 발생했습니다.".into()));
 
-            let _ = tx.send(BgMessage::HomeLivesLoaded(res));
+            let _ = tx.send(BgMessage::HomeFeedLoaded(res));
             ctx.request_repaint();
         });
     }
@@ -367,16 +418,26 @@ impl ChzzkViewerApp {
                         Err(e) => self.sidebar_error = Some(e),
                     }
                 }
-                BgMessage::HomeLivesLoaded(res) => {
+                BgMessage::HomeFeedLoaded(res) => {
                     self.home_loading = false;
                     match res {
-                        Ok(list) => self.home_lives = list,
+                        Ok((lives, channels)) => {
+                            self.home_lives = lives;
+                            self.searched_channels = channels;
+                        }
                         Err(e) => self.home_error = Some(e),
                     }
                 }
                 BgMessage::CategoriesLoaded(res) => {
                     if let Ok(cats) = res {
                         self.categories = cats;
+                    }
+                }
+                BgMessage::ChannelPageLoaded(res) => {
+                    self.channel_loading = false;
+                    match res {
+                        Ok(page) => self.channel_page = Some(page),
+                        Err(e) => self.channel_error = Some(e),
                     }
                 }
                 BgMessage::StreamResolved(res) => {
@@ -432,6 +493,33 @@ impl ChzzkViewerApp {
                                 && stream.channel_id == ch_id
                             {
                                 stream.is_following = Some(now_following);
+                            }
+                            if let Some(page) = &mut self.channel_page
+                                && page.detail.channel_id.as_deref() == Some(ch_id.as_str())
+                            {
+                                let prev = page
+                                    .detail
+                                    .personal_data
+                                    .as_ref()
+                                    .and_then(|p| p.following.as_ref())
+                                    .and_then(|f| f.following)
+                                    .unwrap_or(!now_following);
+                                if prev != now_following
+                                    && let Some(cnt) = &mut page.detail.follower_count
+                                {
+                                    if now_following {
+                                        *cnt = cnt.saturating_add(1);
+                                    } else {
+                                        *cnt = cnt.saturating_sub(1);
+                                    }
+                                }
+                                page.detail.personal_data = Some(
+                                    crate::chzzk::models::ChannelPersonalData {
+                                        following: Some(crate::chzzk::models::FollowingState {
+                                            following: Some(now_following),
+                                        }),
+                                    },
+                                );
                             }
                             if self.sidebar_tab == SidebarTab::Following {
                                 self.refresh_sidebar_lives(ctx);
@@ -503,6 +591,20 @@ impl ChzzkViewerApp {
                         self.view = MainView::Home;
                     }
 
+                    if let Some(page) = &self.channel_page {
+                        let ch_label = page
+                            .detail
+                            .channel_name
+                            .as_deref()
+                            .unwrap_or("채널");
+                        if ui
+                            .selectable_label(self.view == MainView::Channel, ch_label)
+                            .clicked()
+                        {
+                            self.view = MainView::Channel;
+                        }
+                    }
+
                     if let Some(stream) = &self.current_stream {
                         let watching_label = format!("시청 중: {}", stream.channel_name);
                         if ui
@@ -515,7 +617,7 @@ impl ChzzkViewerApp {
 
                     ui.add_space(10.0);
 
-                    let search_w = (ui.available_width() - 360.0).clamp(160.0, 380.0);
+                    let search_w = (ui.available_width() - 380.0).clamp(160.0, 380.0);
                     let resp = ui.add(
                         egui::TextEdit::singleline(&mut self.search_input)
                             .desired_width(search_w)
@@ -697,6 +799,23 @@ impl ChzzkViewerApp {
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
                                 ui.horizontal(|ui| {
+                                    if let Some(avatar_url) = ch.channel_image_url.as_deref()
+                                        && !avatar_url.is_empty()
+                                    {
+                                        let (av_rect, _) = ui.allocate_exact_size(
+                                            Vec2::splat(20.0),
+                                            egui::Sense::hover(),
+                                        );
+                                        if let Some(tex) =
+                                            self.thumbs.get_or_request(avatar_url, &self.client, ctx)
+                                        {
+                                            egui::Image::new(tex)
+                                                .fit_to_exact_size(av_rect.size())
+                                                .corner_radius(CornerRadius::same(10))
+                                                .paint_at(ui, av_rect);
+                                        }
+                                    }
+
                                     ui.add(
                                         egui::Label::new(
                                             RichText::new(ch_name).strong().color(Color32::WHITE),
@@ -761,7 +880,6 @@ impl ChzzkViewerApp {
                     .inner_margin(egui::Margin::symmetric(18, 14)),
             )
             .show(ui, |ui| {
-                // Header & Category filter chips
                 ui.horizontal(|ui| {
                     let heading = match &self.feed_mode {
                         FeedMode::Popular => "인기 생방송".to_string(),
@@ -784,7 +902,6 @@ impl ChzzkViewerApp {
 
                 ui.add_space(8.0);
 
-                // Category chips row
                 let mut next_mode: Option<FeedMode> = None;
                 egui::ScrollArea::horizontal()
                     .id_salt("category_chips")
@@ -832,33 +949,76 @@ impl ChzzkViewerApp {
                     ui.colored_label(Color32::from_rgb(255, 110, 110), err);
                     return;
                 }
-                if self.home_lives.is_empty() {
-                    ui.label(
-                        RichText::new("표시할 생방송이 없습니다.").color(Color32::from_gray(160)),
-                    );
-                    return;
-                }
 
-                let avail_w = (ui.available_width() - 18.0).max(240.0);
-                let spacing = 14.0;
-                let cols = ((avail_w / 290.0).floor() as usize).clamp(1, 4);
-                let card_w = ((avail_w - spacing * (cols - 1) as f32) / cols as f32).floor();
-                let thumb_h = (card_w * 9.0 / 16.0).round();
-
-                let current_channel_id = self
-                    .current_stream
-                    .as_ref()
-                    .map(|s| s.channel_id.clone());
-                let mut clicked_channel: Option<String> = None;
+                let mut action: Option<CardAction> = None;
 
                 egui::ScrollArea::vertical()
                     .id_salt("home_grid")
                     .show(ui, |ui| {
+                        // Channel search results strip (lets users open & follow offline streamers too)
+                        if matches!(self.feed_mode, FeedMode::Search(_))
+                            && !self.searched_channels.is_empty()
+                        {
+                            ui.label(
+                                RichText::new("채널")
+                                    .strong()
+                                    .size(15.0)
+                                    .color(Color32::WHITE),
+                            );
+                            ui.add_space(6.0);
+                            egui::ScrollArea::horizontal()
+                                .id_salt("search_channels_row")
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        for ch in &self.searched_channels {
+                                            if let Some(ch_id) = ch.channel_id.as_ref()
+                                                && render_channel_chip(
+                                                    ui,
+                                                    ch,
+                                                    &mut self.thumbs,
+                                                    &self.client,
+                                                    ctx,
+                                                )
+                                            {
+                                                action = Some(CardAction::OpenChannel(ch_id.clone()));
+                                            }
+                                        }
+                                    });
+                                });
+                            ui.add_space(14.0);
+                            ui.label(
+                                RichText::new("생방송")
+                                    .strong()
+                                    .size(15.0)
+                                    .color(Color32::WHITE),
+                            );
+                            ui.add_space(6.0);
+                        }
+
+                        if self.home_lives.is_empty() {
+                            ui.label(
+                                RichText::new("표시할 생방송이 없습니다.")
+                                    .color(Color32::from_gray(160)),
+                            );
+                            return;
+                        }
+
+                        let avail_w = (ui.available_width() - 18.0).max(240.0);
+                        let spacing = 14.0;
+                        let cols = ((avail_w / 290.0).floor() as usize).clamp(1, 4);
+                        let card_w = ((avail_w - spacing * (cols - 1) as f32) / cols as f32).floor();
+                        let thumb_h = (card_w * 9.0 / 16.0).round();
+
+                        let current_channel_id = self
+                            .current_stream
+                            .as_ref()
+                            .map(|s| s.channel_id.clone());
+
                         for chunk in self.home_lives.chunks(cols) {
                             ui.horizontal_top(|ui| {
                                 ui.spacing_mut().item_spacing.x = spacing;
                                 for live in chunk {
-                                    if let Some(ch_id) = render_live_card(
+                                    if let Some(act) = render_live_card(
                                         ui,
                                         live,
                                         card_w,
@@ -868,7 +1028,7 @@ impl ChzzkViewerApp {
                                         &self.client,
                                         ctx,
                                     ) {
-                                        clicked_channel = Some(ch_id);
+                                        action = Some(act);
                                     }
                                 }
                             });
@@ -876,8 +1036,338 @@ impl ChzzkViewerApp {
                         }
                     });
 
-                if let Some(ch_id) = clicked_channel {
-                    self.play_channel(ch_id, ctx);
+                match action {
+                    Some(CardAction::Play(ch_id)) => self.play_channel(ch_id, ctx),
+                    Some(CardAction::OpenChannel(ch_id)) => self.open_channel_page(ch_id, ctx),
+                    None => {}
+                }
+            });
+    }
+
+    fn render_channel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(BG_APP)
+                    .inner_margin(egui::Margin::symmetric(22, 16)),
+            )
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if ui.button("← 홈으로").clicked() {
+                        self.view = MainView::Home;
+                    }
+                    if let Some(page) = &self.channel_page
+                        && let Some(ch_id) = page.detail.channel_id.clone()
+                    {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add_enabled(!self.channel_loading, egui::Button::new("새로고침"))
+                                .clicked()
+                            {
+                                self.open_channel_page(ch_id, ctx);
+                            }
+                        });
+                    }
+                });
+                ui.add_space(10.0);
+
+                if self.channel_loading {
+                    ui.label(
+                        RichText::new("채널 정보를 불러오는 중...").color(Color32::from_gray(180)),
+                    );
+                    return;
+                }
+                if let Some(err) = &self.channel_error {
+                    ui.colored_label(Color32::from_rgb(255, 110, 110), err);
+                    return;
+                }
+                let Some(page) = self.channel_page.clone() else {
+                    ui.label(RichText::new("선택된 채널이 없습니다.").color(Color32::from_gray(150)));
+                    return;
+                };
+
+                let detail = &page.detail;
+                let ch_id = detail.channel_id.clone().unwrap_or_default();
+                let ch_name = detail.channel_name.as_deref().unwrap_or("Unknown");
+                let desc = detail.channel_description.as_deref().unwrap_or("");
+                let followers = detail.follower_count.unwrap_or(0);
+                let is_open = detail.open_live == Some(true);
+                let is_following = detail
+                    .personal_data
+                    .as_ref()
+                    .and_then(|p| p.following.as_ref())
+                    .and_then(|f| f.following);
+
+                let mut play_ch: Option<String> = None;
+                let mut follow_req: Option<(String, bool)> = None;
+                let mut trigger_login = false;
+
+                egui::ScrollArea::vertical()
+                    .id_salt("channel_scroll")
+                    .show(ui, |ui| {
+                        // Channel profile header card
+                        egui::Frame::new()
+                            .fill(BG_PANEL)
+                            .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                            .corner_radius(CornerRadius::same(10))
+                            .inner_margin(16.0)
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    let (av_rect, _) = ui.allocate_exact_size(
+                                        Vec2::splat(68.0),
+                                        egui::Sense::hover(),
+                                    );
+                                    if let Some(url) = detail.channel_image_url.as_deref()
+                                        && !url.is_empty()
+                                        && let Some(tex) =
+                                            self.thumbs.get_or_request(url, &self.client, ctx)
+                                    {
+                                        egui::Image::new(tex)
+                                            .fit_to_exact_size(av_rect.size())
+                                            .corner_radius(CornerRadius::same(34))
+                                            .paint_at(ui, av_rect);
+                                    } else {
+                                        ui.painter().rect_filled(
+                                            av_rect,
+                                            CornerRadius::same(34),
+                                            BG_CARD,
+                                        );
+                                    }
+
+                                    ui.add_space(14.0);
+                                    ui.vertical(|ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new(ch_name)
+                                                    .strong()
+                                                    .size(22.0)
+                                                    .color(Color32::WHITE),
+                                            );
+                                            if detail.verified_mark == Some(true) {
+                                                ui.label(
+                                                    RichText::new("인증")
+                                                        .small()
+                                                        .color(ACCENT),
+                                                );
+                                            }
+                                            if is_open {
+                                                ui.label(
+                                                    RichText::new("LIVE")
+                                                        .small()
+                                                        .strong()
+                                                        .color(Color32::from_rgb(255, 90, 105)),
+                                                );
+                                            }
+                                        });
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "팔로워 {}",
+                                                format_viewers(followers)
+                                            ))
+                                            .color(Color32::from_gray(180)),
+                                        );
+                                        if !desc.is_empty() {
+                                            ui.add_space(4.0);
+                                            ui.label(
+                                                RichText::new(desc)
+                                                    .small()
+                                                    .color(Color32::from_gray(205)),
+                                            );
+                                        }
+                                    });
+
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if is_open
+                                                && ui
+                                                    .add(
+                                                        egui::Button::new(
+                                                            RichText::new("생방송 시청")
+                                                                .strong()
+                                                                .color(Color32::BLACK),
+                                                        )
+                                                        .fill(ACCENT),
+                                                    )
+                                                    .clicked()
+                                            {
+                                                play_ch = Some(ch_id.clone());
+                                            }
+
+                                            if self.is_logged_in() {
+                                                let following_now = is_following.unwrap_or(false);
+                                                let btn_text = if following_now {
+                                                    "팔로잉 ✓"
+                                                } else {
+                                                    "+ 팔로우"
+                                                };
+                                                if ui
+                                                    .add_enabled(
+                                                        !self.follow_busy,
+                                                        egui::Button::new(btn_text),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    follow_req =
+                                                        Some((ch_id.clone(), !following_now));
+                                                }
+                                            } else if ui
+                                                .add_enabled(
+                                                    !self.login_in_progress,
+                                                    egui::Button::new("로그인 후 팔로우"),
+                                                )
+                                                .clicked()
+                                            {
+                                                trigger_login = true;
+                                            }
+                                        },
+                                    );
+                                });
+                            });
+
+                        // Active live stream banner
+                        if let Some(live) = &page.live
+                            && live.status.as_deref() == Some("OPEN")
+                        {
+                            ui.add_space(14.0);
+                            ui.label(
+                                RichText::new("진행 중인 라이브")
+                                    .strong()
+                                    .size(16.0)
+                                    .color(Color32::WHITE),
+                            );
+                            ui.add_space(6.0);
+
+                            let resp = egui::Frame::new()
+                                .fill(BG_CARD)
+                                .stroke(Stroke::new(1.0, ACCENT))
+                                .corner_radius(CornerRadius::same(8))
+                                .inner_margin(12.0)
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        let (t_rect, _) = ui.allocate_exact_size(
+                                            Vec2::new(240.0, 135.0),
+                                            egui::Sense::hover(),
+                                        );
+                                        if let Some(url) = live.thumbnail_url(480)
+                                            && let Some(tex) =
+                                                self.thumbs.get_or_request(&url, &self.client, ctx)
+                                        {
+                                            egui::Image::new(tex)
+                                                .fit_to_exact_size(t_rect.size())
+                                                .corner_radius(CornerRadius::same(6))
+                                                .paint_at(ui, t_rect);
+                                        } else {
+                                            ui.painter().rect_filled(
+                                                t_rect,
+                                                CornerRadius::same(6),
+                                                Color32::from_rgb(18, 20, 26),
+                                            );
+                                        }
+
+                                        ui.add_space(14.0);
+                                        ui.vertical(|ui| {
+                                            ui.label(
+                                                RichText::new("LIVE")
+                                                    .small()
+                                                    .strong()
+                                                    .color(Color32::from_rgb(255, 90, 105)),
+                                            );
+                                            ui.add_space(4.0);
+                                            ui.label(
+                                                RichText::new(
+                                                    live.live_title
+                                                        .as_deref()
+                                                        .unwrap_or("제목 없음"),
+                                                )
+                                                .strong()
+                                                .size(16.0)
+                                                .color(Color32::WHITE),
+                                            );
+                                            ui.add_space(4.0);
+                                            let cat =
+                                                live.live_category_value.as_deref().unwrap_or("");
+                                            let viewers = live.concurrent_user_count.unwrap_or(0);
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "{} · {} 시청 중",
+                                                    if cat.is_empty() { "라이브" } else { cat },
+                                                    format_viewers(viewers)
+                                                ))
+                                                .color(Color32::from_gray(180)),
+                                            );
+                                        });
+                                    });
+                                })
+                                .response
+                                .interact(egui::Sense::click())
+                                .on_hover_cursor(CursorIcon::PointingHand);
+
+                            if resp.clicked() {
+                                play_ch = Some(ch_id.clone());
+                            }
+                        }
+
+                        // Recent VODs preview grid
+                        ui.add_space(16.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("최근 동영상 (VOD)")
+                                    .strong()
+                                    .size(16.0)
+                                    .color(Color32::WHITE),
+                            );
+                            if let Some(notice) = &self.channel_notice {
+                                ui.label(RichText::new(notice).small().color(ACCENT));
+                            }
+                        });
+                        ui.add_space(8.0);
+
+                        if page.videos.is_empty() {
+                            ui.label(
+                                RichText::new("등록된 동영상이 없습니다.")
+                                    .color(Color32::from_gray(150)),
+                            );
+                        } else {
+                            let avail_w = (ui.available_width() - 18.0).max(240.0);
+                            let spacing = 14.0;
+                            let cols = ((avail_w / 260.0).floor() as usize).clamp(1, 4);
+                            let card_w =
+                                ((avail_w - spacing * (cols - 1) as f32) / cols as f32).floor();
+                            let thumb_h = (card_w * 9.0 / 16.0).round();
+
+                            for chunk in page.videos.chunks(cols) {
+                                ui.horizontal_top(|ui| {
+                                    ui.spacing_mut().item_spacing.x = spacing;
+                                    for vid in chunk {
+                                        if render_vod_card(
+                                            ui,
+                                            vid,
+                                            card_w,
+                                            thumb_h,
+                                            &mut self.thumbs,
+                                            &self.client,
+                                            ctx,
+                                        ) {
+                                            self.channel_notice = Some(
+                                                "VOD 재생은 Phase 3에서 지원 예정입니다.".into(),
+                                            );
+                                        }
+                                    }
+                                });
+                                ui.add_space(spacing);
+                            }
+                        }
+                    });
+
+                if trigger_login {
+                    self.start_login(ctx);
+                }
+                if let Some((cid, target)) = follow_req {
+                    self.toggle_follow(cid, target, ctx);
+                }
+                if let Some(cid) = play_ch {
+                    self.play_channel(cid, ctx);
                 }
             });
     }
@@ -988,7 +1478,6 @@ impl ChzzkViewerApp {
     fn render_player(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, is_fullscreen: bool) {
         let pb_state = self.player.as_ref().map(|p| p.state()).unwrap_or_default();
 
-        // In windowed mode, place info bar + control bar below the video so nothing overlaps the stream.
         if !is_fullscreen {
             egui::Panel::bottom("stream_info_bar")
                 .exact_size(46.0)
@@ -1001,19 +1490,31 @@ impl ChzzkViewerApp {
                 .show(ui, |ui| {
                     ui.horizontal_centered(|ui| {
                         let mut follow_action: Option<(String, bool)> = None;
+                        let mut open_channel: Option<String> = None;
+
                         if let Some(stream) = &self.current_stream {
-                            ui.label(
-                                RichText::new(&stream.channel_name)
-                                    .strong()
-                                    .color(ACCENT),
-                            );
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new(&stream.channel_name)
+                                            .strong()
+                                            .color(ACCENT),
+                                    )
+                                    .frame(false),
+                                )
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                open_channel = Some(stream.channel_id.clone());
+                            }
                             if let Some(is_following) = stream.is_following {
                                 let label = if is_following { "팔로잉 ✓" } else { "+ 팔로우" };
                                 if ui
                                     .add_enabled(!self.follow_busy, egui::Button::new(label))
                                     .clicked()
                                 {
-                                    follow_action = Some((stream.channel_id.clone(), !is_following));
+                                    follow_action =
+                                        Some((stream.channel_id.clone(), !is_following));
                                 }
                             }
                             ui.add(
@@ -1048,6 +1549,9 @@ impl ChzzkViewerApp {
 
                         if let Some((ch_id, target)) = follow_action {
                             self.toggle_follow(ch_id, target, ctx);
+                        }
+                        if let Some(ch_id) = open_channel {
+                            self.open_channel_page(ch_id, ctx);
                         }
 
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1122,7 +1626,6 @@ impl ChzzkViewerApp {
                     ui.painter().add(cb);
                 }
 
-                // Status / error banners
                 if let Some(err) = self
                     .player_init_error
                     .as_ref()
@@ -1162,7 +1665,6 @@ impl ChzzkViewerApp {
                     );
                 }
 
-                // Fullscreen-only auto-hiding overlay controls
                 if is_fullscreen && self.player.is_some() {
                     let top_bar_rect = egui::Rect::from_min_max(
                         rect.min,
@@ -1253,6 +1755,7 @@ impl eframe::App for ChzzkViewerApp {
 
         match self.view {
             MainView::Home => self.render_home(ui, &ctx),
+            MainView::Channel => self.render_channel(ui, &ctx),
             MainView::Player => self.render_player(ui, &ctx, is_fullscreen),
         }
     }
@@ -1260,6 +1763,69 @@ impl eframe::App for ChzzkViewerApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.player.take();
     }
+}
+
+fn render_channel_chip(
+    ui: &mut egui::Ui,
+    ch: &ChannelDetail,
+    thumbs: &mut ThumbnailCache,
+    client: &Arc<ChzzkClient>,
+    ctx: &egui::Context,
+) -> bool {
+    let ch_name = ch.channel_name.as_deref().unwrap_or("Unknown");
+    let followers = ch.follower_count.unwrap_or(0);
+    let is_open = ch.open_live == Some(true);
+
+    let resp = egui::Frame::new()
+        .fill(BG_CARD)
+        .stroke(Stroke::new(
+            1.0,
+            if is_open { ACCENT } else { BORDER_SUBTLE },
+        ))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(10.0)
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let (av_rect, _) =
+                    ui.allocate_exact_size(Vec2::splat(38.0), egui::Sense::hover());
+                if let Some(url) = ch.channel_image_url.as_deref()
+                    && !url.is_empty()
+                    && let Some(tex) = thumbs.get_or_request(url, client, ctx)
+                {
+                    egui::Image::new(tex)
+                        .fit_to_exact_size(av_rect.size())
+                        .corner_radius(CornerRadius::same(19))
+                        .paint_at(ui, av_rect);
+                } else {
+                    ui.painter()
+                        .rect_filled(av_rect, CornerRadius::same(19), BG_PANEL);
+                }
+
+                ui.add_space(6.0);
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(ch_name).strong().color(Color32::WHITE));
+                        if is_open {
+                            ui.label(
+                                RichText::new("LIVE")
+                                    .small()
+                                    .color(Color32::from_rgb(255, 90, 105)),
+                            );
+                        }
+                    });
+                    ui.label(
+                        RichText::new(format!("팔로워 {}", format_viewers(followers)))
+                            .small()
+                            .color(Color32::from_gray(165)),
+                    );
+                });
+            });
+        })
+        .response
+        .interact(egui::Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand);
+
+    resp.clicked()
 }
 
 fn render_live_card(
@@ -1271,7 +1837,7 @@ fn render_live_card(
     thumbs: &mut ThumbnailCache,
     client: &Arc<ChzzkClient>,
     ctx: &egui::Context,
-) -> Option<String> {
+) -> Option<CardAction> {
     let ch = live.channel.as_ref()?;
     let ch_id = ch.channel_id.as_ref()?;
     let ch_name = ch.channel_name.as_deref().unwrap_or("Unknown");
@@ -1281,9 +1847,10 @@ fn render_live_card(
     let adult = live.adult == Some(true);
     let is_active = current_channel_id == Some(ch_id.as_str());
 
+    let mut channel_clicked = false;
     let card_resp = ui.push_id(ch_id, |ui| {
         ui.allocate_ui_with_layout(
-            Vec2::new(card_w, thumb_h + 68.0),
+            Vec2::new(card_w, thumb_h + 74.0),
             egui::Layout::top_down(egui::Align::LEFT),
             |ui| {
                 let outer_rect = ui.available_rect_before_wrap();
@@ -1379,60 +1946,105 @@ fn render_live_card(
                     }
 
                     ui.add_space(7.0);
+
+                    // Browser-style card footer: circular avatar on left, title + channel/category on right
                     ui.allocate_ui_with_layout(
-                        Vec2::new(inner_w, 19.0),
-                        egui::Layout::left_to_right(egui::Align::Center),
+                        Vec2::new(inner_w, 40.0),
+                        egui::Layout::left_to_right(egui::Align::TOP),
                         |ui| {
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(title)
-                                        .strong()
-                                        .size(13.5)
-                                        .color(Color32::WHITE),
-                                )
-                                .truncate(),
+                            let (av_rect, av_resp) = ui.allocate_exact_size(
+                                Vec2::splat(30.0),
+                                egui::Sense::click(),
                             );
-                        },
-                    );
-                    ui.add_space(3.0);
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(inner_w, 17.0),
-                        egui::Layout::left_to_right(egui::Align::Center),
-                        |ui| {
-                            let name_max_w = if cat.is_empty() {
-                                inner_w
+                            if let Some(url) = ch.channel_image_url.as_deref()
+                                && !url.is_empty()
+                                && let Some(tex) = thumbs.get_or_request(url, client, ctx)
+                            {
+                                egui::Image::new(tex)
+                                    .fit_to_exact_size(av_rect.size())
+                                    .corner_radius(CornerRadius::same(15))
+                                    .paint_at(ui, av_rect);
                             } else {
-                                (inner_w * 0.56).floor()
-                            };
-                            ui.allocate_ui_with_layout(
-                                Vec2::new(name_max_w, 17.0),
-                                egui::Layout::left_to_right(egui::Align::Center),
-                                |ui| {
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(ch_name)
-                                                .small()
-                                                .color(Color32::from_gray(205)),
-                                        )
-                                        .truncate(),
-                                    );
-                                },
-                            );
-                            if !cat.is_empty() {
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
+                                ui.painter().rect_filled(
+                                    av_rect,
+                                    CornerRadius::same(15),
+                                    BG_PANEL,
+                                );
+                            }
+                            if av_resp
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                channel_clicked = true;
+                            }
+
+                            ui.add_space(6.0);
+                            let text_w = (inner_w - 38.0).max(40.0);
+                            ui.vertical(|ui| {
+                                ui.allocate_ui_with_layout(
+                                    Vec2::new(text_w, 19.0),
+                                    egui::Layout::left_to_right(egui::Align::Center),
                                     |ui| {
                                         ui.add(
                                             egui::Label::new(
-                                                RichText::new(cat)
-                                                    .small()
-                                                    .color(Color32::from_gray(135)),
+                                                RichText::new(title)
+                                                    .strong()
+                                                    .size(13.0)
+                                                    .color(Color32::WHITE),
                                             )
                                             .truncate(),
                                         );
                                     },
                                 );
-                            }
+                                ui.allocate_ui_with_layout(
+                                    Vec2::new(text_w, 17.0),
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        let name_max_w = if cat.is_empty() {
+                                            text_w
+                                        } else {
+                                            (text_w * 0.56).floor()
+                                        };
+                                        let name_btn = ui
+                                            .allocate_ui_with_layout(
+                                                Vec2::new(name_max_w, 17.0),
+                                                egui::Layout::left_to_right(egui::Align::Center),
+                                                |ui| {
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(ch_name)
+                                                                .small()
+                                                                .color(Color32::from_gray(205)),
+                                                        )
+                                                        .truncate(),
+                                                    )
+                                                },
+                                            )
+                                            .inner
+                                            .interact(egui::Sense::click())
+                                            .on_hover_cursor(CursorIcon::PointingHand);
+                                        if name_btn.clicked() {
+                                            channel_clicked = true;
+                                        }
+
+                                        if !cat.is_empty() {
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(cat)
+                                                                .small()
+                                                                .color(Color32::from_gray(135)),
+                                                        )
+                                                        .truncate(),
+                                                    );
+                                                },
+                                            );
+                                        }
+                                    },
+                                );
+                            });
                         },
                     );
                 });
@@ -1441,15 +2053,147 @@ fn render_live_card(
         .response
     });
 
+    if channel_clicked {
+        return Some(CardAction::OpenChannel(ch_id.clone()));
+    }
+
     let click_resp = card_resp
         .inner
         .interact(egui::Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
 
     if click_resp.clicked() {
-        Some(ch_id.clone())
+        Some(CardAction::Play(ch_id.clone()))
     } else {
         None
+    }
+}
+
+fn render_vod_card(
+    ui: &mut egui::Ui,
+    vid: &VideoSummary,
+    card_w: f32,
+    thumb_h: f32,
+    thumbs: &mut ThumbnailCache,
+    client: &Arc<ChzzkClient>,
+    ctx: &egui::Context,
+) -> bool {
+    let title = vid.video_title.as_deref().unwrap_or("제목 없음");
+    let views = vid.read_count.unwrap_or(0);
+    let dur_text = format_duration(vid.duration.unwrap_or(0));
+    let date_short = vid
+        .publish_date
+        .as_deref()
+        .and_then(|d| d.split(' ').next())
+        .unwrap_or("");
+
+    let resp = ui
+        .allocate_ui_with_layout(
+            Vec2::new(card_w, thumb_h + 60.0),
+            egui::Layout::top_down(egui::Align::LEFT),
+            |ui| {
+                let outer_rect = ui.available_rect_before_wrap();
+                let hovered = ui.rect_contains_pointer(outer_rect);
+
+                egui::Frame::new()
+                    .fill(if hovered { BG_CARD_HOVER } else { BG_CARD })
+                    .stroke(Stroke::new(
+                        1.0,
+                        if hovered { ACCENT } else { BORDER_SUBTLE },
+                    ))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(8.0)
+                    .show(ui, |ui| {
+                        let inner_w = (card_w - 16.0).max(80.0);
+                        let inner_h = (inner_w * 9.0 / 16.0).round();
+                        ui.set_width(inner_w);
+
+                        let (thumb_rect, _) = ui.allocate_exact_size(
+                            Vec2::new(inner_w, inner_h),
+                            egui::Sense::hover(),
+                        );
+
+                        if let Some(url) = vid.thumbnail_image_url.as_deref()
+                            && !url.is_empty()
+                            && let Some(tex) = thumbs.get_or_request(url, client, ctx)
+                        {
+                            egui::Image::new(tex)
+                                .fit_to_exact_size(thumb_rect.size())
+                                .corner_radius(CornerRadius::same(6))
+                                .paint_at(ui, thumb_rect);
+                        } else {
+                            ui.painter().rect_filled(
+                                thumb_rect,
+                                CornerRadius::same(6),
+                                Color32::from_rgb(18, 20, 26),
+                            );
+                        }
+
+                        if !dur_text.is_empty() {
+                            let dur_w = (dur_text.len() as f32 * 7.0 + 10.0).max(38.0);
+                            let dur_rect = egui::Rect::from_min_size(
+                                egui::pos2(
+                                    thumb_rect.right() - dur_w - 6.0,
+                                    thumb_rect.bottom() - 24.0,
+                                ),
+                                Vec2::new(dur_w, 18.0),
+                            );
+                            ui.painter().rect_filled(
+                                dur_rect,
+                                CornerRadius::same(4),
+                                Color32::from_rgba_unmultiplied(10, 12, 16, 210),
+                            );
+                            ui.painter().text(
+                                dur_rect.center(),
+                                Align2::CENTER_CENTER,
+                                dur_text,
+                                FontId::proportional(11.0),
+                                Color32::WHITE,
+                            );
+                        }
+
+                        ui.add_space(6.0);
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(inner_w, 18.0),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(title)
+                                            .strong()
+                                            .size(13.0)
+                                            .color(Color32::WHITE),
+                                    )
+                                    .truncate(),
+                                );
+                            },
+                        );
+                        ui.label(
+                            RichText::new(format!("조회 {} · {date_short}", format_viewers(views)))
+                                .small()
+                                .color(Color32::from_gray(150)),
+                        );
+                    });
+            },
+        )
+        .response
+        .interact(egui::Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand);
+
+    resp.clicked()
+}
+
+fn format_duration(total_secs: u64) -> String {
+    if total_secs == 0 {
+        return String::new();
+    }
+    let h = total_secs / 3600;
+    let m = (total_secs % 3600) / 60;
+    let s = total_secs % 60;
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
     }
 }
 

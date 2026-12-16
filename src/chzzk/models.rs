@@ -31,9 +31,59 @@ pub struct LivesContent {
 #[serde(rename_all = "camelCase")]
 pub struct FollowingLivesContent {
     #[serde(default)]
-    pub data: Vec<LiveSummary>,
+    pub data: Vec<FollowingLiveItem>,
     #[serde(default)]
-    pub following_list: Vec<LiveSummary>,
+    pub following_list: Vec<FollowingLiveItem>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FollowingLiveItem {
+    pub live_id: Option<u64>,
+    pub live_title: Option<String>,
+    pub live_image_url: Option<String>,
+    pub concurrent_user_count: Option<u64>,
+    pub live_category_value: Option<String>,
+    pub adult: Option<bool>,
+    pub channel: Option<ChannelSummary>,
+    pub live_info: Option<LiveInfoPayload>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveInfoPayload {
+    pub live_id: Option<u64>,
+    pub live_title: Option<String>,
+    pub live_image_url: Option<String>,
+    pub concurrent_user_count: Option<u64>,
+    pub live_category_value: Option<String>,
+    pub adult: Option<bool>,
+}
+
+impl FollowingLiveItem {
+    pub fn into_summary(self) -> LiveSummary {
+        if let Some(info) = self.live_info {
+            LiveSummary {
+                live_id: info.live_id.or(self.live_id),
+                live_title: info.live_title.or(self.live_title),
+                live_image_url: info.live_image_url.or(self.live_image_url),
+                concurrent_user_count: info.concurrent_user_count.or(self.concurrent_user_count),
+                live_category_value: info.live_category_value.or(self.live_category_value),
+                adult: info.adult.or(self.adult),
+                channel: self.channel,
+            }
+        } else {
+            LiveSummary {
+                live_id: self.live_id,
+                live_title: self.live_title,
+                live_image_url: self.live_image_url,
+                concurrent_user_count: self.concurrent_user_count,
+                live_category_value: self.live_category_value,
+                adult: self.adult,
+                channel: self.channel,
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -83,6 +133,19 @@ impl SearchLiveItem {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SearchChannelsContent {
+    #[serde(default)]
+    pub data: Vec<SearchChannelItem>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchChannelItem {
+    pub channel: Option<ChannelDetail>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CategoriesContent {
     #[serde(default)]
     pub data: Vec<CategorySummary>,
@@ -104,6 +167,7 @@ pub struct ChannelSummary {
     pub channel_id: Option<String>,
     pub channel_name: Option<String>,
     pub channel_image_url: Option<String>,
+    pub verified_mark: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -111,6 +175,9 @@ pub struct ChannelSummary {
 pub struct ChannelDetail {
     pub channel_id: Option<String>,
     pub channel_name: Option<String>,
+    pub channel_image_url: Option<String>,
+    pub verified_mark: Option<bool>,
+    pub channel_description: Option<String>,
     pub follower_count: Option<u64>,
     pub open_live: Option<bool>,
     pub personal_data: Option<ChannelPersonalData>,
@@ -130,9 +197,35 @@ pub struct FollowingState {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ChannelVideosContent {
+    #[serde(default)]
+    pub data: Vec<VideoSummary>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoSummary {
+    pub video_no: Option<u64>,
+    pub video_title: Option<String>,
+    pub duration: Option<u64>,
+    pub read_count: Option<u64>,
+    pub publish_date: Option<String>,
+    pub thumbnail_image_url: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ChannelPageData {
+    pub detail: ChannelDetail,
+    pub live: Option<LiveDetail>,
+    pub videos: Vec<VideoSummary>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct LiveDetail {
     pub live_id: Option<u64>,
     pub live_title: Option<String>,
+    pub live_image_url: Option<String>,
     pub status: Option<String>,
     pub concurrent_user_count: Option<u64>,
     pub adult: Option<bool>,
@@ -140,6 +233,15 @@ pub struct LiveDetail {
     pub live_category_value: Option<String>,
     pub live_playback_json: Option<String>,
     pub channel: Option<ChannelSummary>,
+}
+
+impl LiveDetail {
+    pub fn thumbnail_url(&self, size: u32) -> Option<String> {
+        self.live_image_url
+            .as_ref()
+            .filter(|u| !u.is_empty())
+            .map(|u| u.replace("{type}", &size.to_string()))
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]

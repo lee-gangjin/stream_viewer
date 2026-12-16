@@ -42,4 +42,5 @@ jobs:
         with:
           name: chzzk_viewer-windows-x64
           path: dist/${{ env.EXE_NAME }}
+          retention-days: 3
           if-no-files-found: error

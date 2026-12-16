@@ -12,9 +12,28 @@ pub struct ApiResponse<T> {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct UserStatus {
+    #[serde(default)]
+    pub logged_in: bool,
+    pub user_id_hash: Option<String>,
+    pub nickname: Option<String>,
+    pub profile_image_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct LivesContent {
     #[serde(default)]
     pub data: Vec<LiveSummary>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FollowingLivesContent {
+    #[serde(default)]
+    pub data: Vec<LiveSummary>,
+    #[serde(default)]
+    pub following_list: Vec<LiveSummary>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -89,6 +108,28 @@ pub struct ChannelSummary {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ChannelDetail {
+    pub channel_id: Option<String>,
+    pub channel_name: Option<String>,
+    pub follower_count: Option<u64>,
+    pub open_live: Option<bool>,
+    pub personal_data: Option<ChannelPersonalData>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelPersonalData {
+    pub following: Option<FollowingState>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FollowingState {
+    pub following: Option<bool>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct LiveDetail {
     pub live_id: Option<u64>,
     pub live_title: Option<String>,
@@ -138,4 +179,5 @@ pub struct ResolvedStream {
     pub chat_channel_id: Option<String>,
     pub hls_url: String,
     pub llhls_url: Option<String>,
+    pub is_following: Option<bool>,
 }

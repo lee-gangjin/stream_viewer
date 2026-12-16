@@ -8,6 +8,13 @@ mod ui;
 use eframe::egui;
 
 fn main() -> eframe::Result<()> {
+    if std::env::args().any(|arg| arg == "--login") {
+        if chzzk::auth::run_login_webview().is_err() {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("CHZZK Native Viewer")

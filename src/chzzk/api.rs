@@ -1,22 +1,26 @@
 use anyhow::{Context, Result, anyhow, bail};
+use parking_lot::RwLock;
 use serde::de::DeserializeOwned;
 use std::io::Read;
 use std::time::Duration;
 use ureq::tls::{TlsConfig, TlsProvider};
 
+use super::auth::NaverCookies;
 use super::models::{
-    ApiResponse, CategoriesContent, CategorySummary, LiveDetail, LivePlayback, LiveSummary,
-    LivesContent, ResolvedStream, SearchLivesContent,
+    ApiResponse, CategoriesContent, CategorySummary, ChannelDetail, FollowingLivesContent,
+    LiveDetail, LivePlayback, LiveSummary, LivesContent, ResolvedStream, SearchLivesContent,
+    UserStatus,
 };
 
 pub const CHZZK_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 pub struct ChzzkClient {
     agent: ureq::Agent,
+    cookie_header: RwLock<Option<String>>,
 }
 
 impl ChzzkClient {
-    pub fn new() -> Self {
+    pub fn new(initial_cookies: Option<&NaverCookies>) -> Self {
         let config = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(10)))
             .tls_config(
@@ -27,15 +31,31 @@ impl ChzzkClient {
             .build();
         Self {
             agent: config.into(),
+            cookie_header: RwLock::new(initial_cookies.map(|c| c.cookie_header())),
         }
     }
 
-    fn get_api<T: DeserializeOwned>(&self, url: &str) -> Result<T> {
-        let resp: ApiResponse<T> = self
-            .agent
-            .get(url)
+    pub fn set_cookies(&self, cookies: Option<&NaverCookies>) {
+        *self.cookie_header.write() = cookies.map(|c| c.cookie_header());
+    }
+
+    pub fn has_cookies(&self) -> bool {
+        self.cookie_header.read().is_some()
+    }
+
+    fn apply_common_headers<B>(&self, mut req: ureq::RequestBuilder<B>) -> ureq::RequestBuilder<B> {
+        req = req
             .header("User-Agent", CHZZK_USER_AGENT)
-            .header("Referer", "https://chzzk.naver.com/")
+            .header("Referer", "https://chzzk.naver.com/");
+        if let Some(cookie) = self.cookie_header.read().as_deref() {
+            req = req.header("Cookie", cookie);
+        }
+        req
+    }
+
+    fn get_api<T: DeserializeOwned>(&self, url: &str) -> Result<T> {
+        let req = self.apply_common_headers(self.agent.get(url));
+        let resp: ApiResponse<T> = req
             .call()
             .with_context(|| format!("Failed to request {url}"))?
             .body_mut()
@@ -54,6 +74,11 @@ impl ChzzkClient {
             .ok_or_else(|| anyhow!("Empty API content from {url}"))
     }
 
+    /// Check current Naver / CHZZK login session status.
+    pub fn fetch_user_status(&self) -> Result<UserStatus> {
+        self.get_api("https://comm-api.game.naver.com/nng_main/v1/user/getUserStatus")
+    }
+
     /// Fetch popular live broadcasts for home grid & sidebar.
     pub fn fetch_popular_lives(&self, size: usize) -> Result<Vec<LiveSummary>> {
         let url = format!(
@@ -61,6 +86,20 @@ impl ChzzkClient {
         );
         let content: LivesContent = self.get_api(&url)?;
         Ok(content.data)
+    }
+
+    /// Fetch live broadcasts from channels the logged-in user follows.
+    pub fn fetch_following_lives(&self) -> Result<Vec<LiveSummary>> {
+        if !self.has_cookies() {
+            bail!("팔로우 목록을 보려면 로그인이 필요합니다.");
+        }
+        let content: FollowingLivesContent =
+            self.get_api("https://api.chzzk.naver.com/service/v1/channels/followings/live")?;
+        if !content.data.is_empty() {
+            Ok(content.data)
+        } else {
+            Ok(content.following_list)
+        }
     }
 
     /// Fetch top live categories for category filter chips.
@@ -100,13 +139,53 @@ impl ChzzkClient {
             .collect())
     }
 
+    /// Check whether the current logged-in user follows the channel.
+    pub fn fetch_channel_following(&self, channel_id: &str) -> Option<bool> {
+        if !self.has_cookies() {
+            return None;
+        }
+        let url = format!("https://api.chzzk.naver.com/service/v1/channels/{channel_id}");
+        let detail: ChannelDetail = self.get_api(&url).ok()?;
+        detail
+            .personal_data
+            .and_then(|p| p.following)
+            .and_then(|f| f.following)
+    }
+
+    /// Follow or unfollow a channel (requires login cookies).
+    pub fn set_follow(&self, channel_id: &str, follow: bool) -> Result<bool> {
+        if !self.has_cookies() {
+            bail!("팔로우하려면 로그인이 필요합니다.");
+        }
+        let url = format!("https://api.chzzk.naver.com/service/v1/channels/{channel_id}/follow");
+        let resp: ApiResponse<serde_json::Value> = if follow {
+            self.apply_common_headers(self.agent.post(&url))
+                .send_empty()
+                .with_context(|| format!("Failed to POST {url}"))?
+                .body_mut()
+                .read_json()?
+        } else {
+            self.apply_common_headers(self.agent.delete(&url))
+                .call()
+                .with_context(|| format!("Failed to DELETE {url}"))?
+                .body_mut()
+                .read_json()?
+        };
+
+        if resp.code != 200 {
+            bail!(
+                "팔로우 변경 실패 ({}): {}",
+                resp.code,
+                resp.message.unwrap_or_default()
+            );
+        }
+        Ok(follow)
+    }
+
     /// Download raw image bytes (capped at 2 MiB to prevent memory spikes).
     pub fn fetch_image_bytes(&self, url: &str) -> Result<Vec<u8>> {
         let mut resp = self
-            .agent
-            .get(url)
-            .header("User-Agent", CHZZK_USER_AGENT)
-            .header("Referer", "https://chzzk.naver.com/")
+            .apply_common_headers(self.agent.get(url))
             .call()
             .with_context(|| format!("Failed to fetch image {url}"))?;
 
@@ -130,13 +209,17 @@ impl ChzzkClient {
             bail!("방송이 오프라인 상태입니다 (status: {:?})", detail.status);
         }
 
-        if detail.adult == Some(true) {
-            bail!("성인 인증 방송은 로그인 연동(Phase 2) 이후 시청할 수 있습니다.");
+        if detail.adult == Some(true) && !self.has_cookies() {
+            bail!("성인 인증 방송입니다. 상단에서 네이버 로그인 후 시청할 수 있습니다.");
         }
 
-        let playback_raw = detail
-            .live_playback_json
-            .ok_or_else(|| anyhow!("livePlaybackJson is missing"))?;
+        let playback_raw = detail.live_playback_json.ok_or_else(|| {
+            if detail.adult == Some(true) {
+                anyhow!("성인 인증이 완료되지 않았거나 재생 권한이 없는 방송입니다.")
+            } else {
+                anyhow!("livePlaybackJson is missing")
+            }
+        })?;
         let playback: LivePlayback =
             serde_json::from_str(&playback_raw).context("Failed to parse livePlaybackJson")?;
 
@@ -167,6 +250,8 @@ impl ChzzkClient {
             .and_then(|c| c.channel_name)
             .unwrap_or_else(|| channel_id.clone());
 
+        let is_following = self.fetch_channel_following(&channel_id);
+
         Ok(ResolvedStream {
             channel_id,
             channel_name,
@@ -176,6 +261,7 @@ impl ChzzkClient {
             chat_channel_id: detail.chat_channel_id,
             hls_url: primary_hls,
             llhls_url,
+            is_following,
         })
     }
 }
@@ -235,7 +321,8 @@ fn percent_encode(input: &str) -> String {
 mod tests {
     use super::{looks_like_channel_target, parse_channel_id, percent_encode};
     use crate::chzzk::models::{
-        ApiResponse, CategoriesContent, LiveDetail, LivePlayback, LivesContent, SearchLivesContent,
+        ApiResponse, CategoriesContent, ChannelDetail, FollowingLivesContent, LiveDetail,
+        LivePlayback, LivesContent, SearchLivesContent, UserStatus,
     };
 
     #[test]
@@ -321,5 +408,42 @@ mod tests {
         let detail: ApiResponse<LiveDetail> = serde_json::from_str(detail_json).unwrap();
         let pb: LivePlayback = serde_json::from_str(detail.content.unwrap().live_playback_json.as_deref().unwrap()).unwrap();
         assert_eq!(pb.media.len(), 2);
+
+        let user_json = r#"{
+            "code": 200,
+            "content": {
+                "loggedIn": true,
+                "userIdHash": "abc123",
+                "nickname": "테스터"
+            }
+        }"#;
+        let user: ApiResponse<UserStatus> = serde_json::from_str(user_json).unwrap();
+        assert!(user.content.unwrap().logged_in);
+
+        let follow_json = r#"{
+            "code": 200,
+            "content": {
+                "followingList": [{
+                    "liveTitle": "팔로우 방송",
+                    "concurrentUserCount": 120,
+                    "channel": { "channelId": "8803cee946a9e610a76fbdee98d98c61", "channelName": "스트리머" }
+                }]
+            }
+        }"#;
+        let follow: ApiResponse<FollowingLivesContent> = serde_json::from_str(follow_json).unwrap();
+        assert_eq!(follow.content.unwrap().following_list.len(), 1);
+
+        let ch_json = r#"{
+            "code": 200,
+            "content": {
+                "channelId": "8803cee946a9e610a76fbdee98d98c61",
+                "personalData": { "following": { "following": true } }
+            }
+        }"#;
+        let ch: ApiResponse<ChannelDetail> = serde_json::from_str(ch_json).unwrap();
+        assert_eq!(
+            ch.content.unwrap().personal_data.unwrap().following.unwrap().following,
+            Some(true)
+        );
     }
 }

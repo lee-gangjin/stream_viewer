@@ -9,7 +9,8 @@ use eframe::egui::{
 use eframe::egui_glow;
 
 use crate::chzzk::api::{ChzzkClient, looks_like_channel_target};
-use crate::chzzk::models::{CategorySummary, LiveSummary, ResolvedStream};
+use crate::chzzk::auth;
+use crate::chzzk::models::{CategorySummary, LiveSummary, ResolvedStream, UserStatus};
 use crate::image_cache::ThumbnailCache;
 use crate::player::mpv::MpvPlayer;
 
@@ -26,18 +27,28 @@ enum MainView {
     Player,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SidebarTab {
+    Popular,
+    Following,
+}
+
 #[derive(Clone, PartialEq, Eq)]
 enum FeedMode {
     Popular,
+    Following,
     Category(CategorySummary),
     Search(String),
 }
 
 enum BgMessage {
-    SidebarLivesLoaded(Result<Vec<LiveSummary>, String>),
+    SidebarLivesLoaded(SidebarTab, Result<Vec<LiveSummary>, String>),
     HomeLivesLoaded(Result<Vec<LiveSummary>, String>),
     CategoriesLoaded(Result<Vec<CategorySummary>, String>),
     StreamResolved(Result<ResolvedStream, String>),
+    UserStatusLoaded(Result<UserStatus, String>),
+    LoginFinished(Result<bool, String>),
+    FollowToggled(String, Result<bool, String>),
 }
 
 pub struct ChzzkViewerApp {
@@ -48,10 +59,17 @@ pub struct ChzzkViewerApp {
 
     view: MainView,
     feed_mode: FeedMode,
+    sidebar_tab: SidebarTab,
     search_input: String,
     sidebar_filter: String,
 
+    user_status: Option<UserStatus>,
+    login_in_progress: bool,
+    auth_error: Option<String>,
+    follow_busy: bool,
+
     sidebar_lives: Vec<LiveSummary>,
+    following_lives: Vec<LiveSummary>,
     sidebar_loading: bool,
     sidebar_error: Option<String>,
 
@@ -78,7 +96,9 @@ impl ChzzkViewerApp {
         configure_style(&cc.egui_ctx);
 
         let (bg_tx, bg_rx) = mpsc::channel();
-        let client = Arc::new(ChzzkClient::new());
+        let initial_cookies = auth::load_cookies();
+        let has_initial_cookies = initial_cookies.is_some();
+        let client = Arc::new(ChzzkClient::new(initial_cookies.as_ref()));
 
         let (player, player_init_error) = match (&cc.gl, &cc.get_proc_address) {
             (Some(gl), Some(get_proc)) => {
@@ -97,9 +117,15 @@ impl ChzzkViewerApp {
             thumbs: ThumbnailCache::new(),
             view: MainView::Home,
             feed_mode: FeedMode::Popular,
+            sidebar_tab: SidebarTab::Popular,
             search_input: String::new(),
             sidebar_filter: String::new(),
+            user_status: None,
+            login_in_progress: false,
+            auth_error: None,
+            follow_busy: false,
             sidebar_lives: Vec::new(),
+            following_lives: Vec::new(),
             sidebar_loading: false,
             sidebar_error: None,
             home_lives: Vec::new(),
@@ -119,13 +145,101 @@ impl ChzzkViewerApp {
         app.refresh_sidebar_lives(&cc.egui_ctx);
         app.load_categories(&cc.egui_ctx);
         app.load_home_feed(FeedMode::Popular, &cc.egui_ctx);
+        if has_initial_cookies {
+            app.verify_user_status(&cc.egui_ctx);
+        }
         app
+    }
+
+    fn is_logged_in(&self) -> bool {
+        self.user_status.as_ref().is_some_and(|u| u.logged_in)
+    }
+
+    fn verify_user_status(&mut self, ctx: &egui::Context) {
+        let client = Arc::clone(&self.client);
+        let tx = self.bg_tx.clone();
+        let ctx = ctx.clone();
+
+        thread::spawn(move || {
+            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                client.fetch_user_status().map_err(|e| format!("{e:#}"))
+            }))
+            .unwrap_or_else(|_| Err("로그인 상태 확인 중 오류가 발생했습니다.".into()));
+            let _ = tx.send(BgMessage::UserStatusLoaded(res));
+            ctx.request_repaint();
+        });
+    }
+
+    fn start_login(&mut self, ctx: &egui::Context) {
+        if self.login_in_progress {
+            return;
+        }
+        self.login_in_progress = true;
+        self.auth_error = None;
+
+        let tx = self.bg_tx.clone();
+        let ctx = ctx.clone();
+
+        thread::spawn(move || {
+            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let exe = std::env::current_exe()
+                    .map_err(|e| format!("실행 파일 경로 확인 실패: {e}"))?;
+                let status = std::process::Command::new(exe)
+                    .arg("--login")
+                    .status()
+                    .map_err(|e| format!("로그인 창 실행 실패: {e}"))?;
+                Ok::<bool, String>(status.success())
+            }))
+            .unwrap_or_else(|_| Err("로그인 프로세스 실행 중 내부 오류가 발생했습니다.".into()));
+            let _ = tx.send(BgMessage::LoginFinished(res));
+            ctx.request_repaint();
+        });
+    }
+
+    fn logout(&mut self) {
+        let _ = auth::clear_cookies();
+        self.client.set_cookies(None);
+        self.user_status = None;
+        self.auth_error = None;
+        self.following_lives.clear();
+        if let Some(stream) = &mut self.current_stream {
+            stream.is_following = None;
+        }
+        if self.feed_mode == FeedMode::Following {
+            self.feed_mode = FeedMode::Popular;
+        }
+    }
+
+    fn toggle_follow(&mut self, channel_id: String, target_follow: bool, ctx: &egui::Context) {
+        if self.follow_busy {
+            return;
+        }
+        self.follow_busy = true;
+        let client = Arc::clone(&self.client);
+        let tx = self.bg_tx.clone();
+        let ctx = ctx.clone();
+
+        thread::spawn(move || {
+            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                client
+                    .set_follow(&channel_id, target_follow)
+                    .map_err(|e| format!("{e:#}"))
+            }))
+            .unwrap_or_else(|_| Err("팔로우 변경 중 내부 오류가 발생했습니다.".into()));
+            let _ = tx.send(BgMessage::FollowToggled(channel_id, res));
+            ctx.request_repaint();
+        });
     }
 
     fn refresh_sidebar_lives(&mut self, ctx: &egui::Context) {
         if self.sidebar_loading {
             return;
         }
+        let tab = self.sidebar_tab;
+        if tab == SidebarTab::Following && !self.is_logged_in() {
+            return;
+        }
+
         self.sidebar_loading = true;
         self.sidebar_error = None;
 
@@ -134,11 +248,13 @@ impl ChzzkViewerApp {
         let ctx = ctx.clone();
 
         thread::spawn(move || {
-            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                client.fetch_popular_lives(25).map_err(|e| format!("{e:#}"))
+            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match tab {
+                SidebarTab::Popular => client.fetch_popular_lives(25),
+                SidebarTab::Following => client.fetch_following_lives(),
             }))
-            .unwrap_or_else(|_| Err("인기 생방송 요청 중 내부 오류가 발생했습니다.".into()));
-            let _ = tx.send(BgMessage::SidebarLivesLoaded(res));
+            .map(|r| r.map_err(|e| format!("{e:#}")))
+            .unwrap_or_else(|_| Err("생방송 목록 요청 중 내부 오류가 발생했습니다.".into()));
+            let _ = tx.send(BgMessage::SidebarLivesLoaded(tab, res));
             ctx.request_repaint();
         });
     }
@@ -171,6 +287,7 @@ impl ChzzkViewerApp {
         thread::spawn(move || {
             let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match mode {
                 FeedMode::Popular => client.fetch_popular_lives(32),
+                FeedMode::Following => client.fetch_following_lives(),
                 FeedMode::Category(cat) => {
                     client.fetch_category_lives(&cat.category_type, &cat.category_id, 32)
                 }
@@ -240,10 +357,13 @@ impl ChzzkViewerApp {
         self.thumbs.poll(ctx);
         while let Ok(msg) = self.bg_rx.try_recv() {
             match msg {
-                BgMessage::SidebarLivesLoaded(res) => {
+                BgMessage::SidebarLivesLoaded(tab, res) => {
                     self.sidebar_loading = false;
                     match res {
-                        Ok(list) => self.sidebar_lives = list,
+                        Ok(list) => match tab {
+                            SidebarTab::Popular => self.sidebar_lives = list,
+                            SidebarTab::Following => self.following_lives = list,
+                        },
                         Err(e) => self.sidebar_error = Some(e),
                     }
                 }
@@ -269,6 +389,55 @@ impl ChzzkViewerApp {
                             self.last_pointer_move = Instant::now();
                         }
                         Err(e) => self.stream_error = Some(e),
+                    }
+                }
+                BgMessage::UserStatusLoaded(res) => match res {
+                    Ok(status) => {
+                        if status.logged_in {
+                            self.user_status = Some(status);
+                            self.auth_error = None;
+                            if self.sidebar_tab == SidebarTab::Following {
+                                self.refresh_sidebar_lives(ctx);
+                            }
+                        } else {
+                            self.logout();
+                        }
+                    }
+                    Err(e) => self.auth_error = Some(e),
+                },
+                BgMessage::LoginFinished(res) => {
+                    self.login_in_progress = false;
+                    match res {
+                        Ok(true) => {
+                            if let Some(cookies) = auth::load_cookies() {
+                                self.client.set_cookies(Some(&cookies));
+                                self.verify_user_status(ctx);
+                                if self.sidebar_tab == SidebarTab::Following {
+                                    self.refresh_sidebar_lives(ctx);
+                                }
+                            } else {
+                                self.auth_error =
+                                    Some("저장된 네이버 로그인 쿠키를 불러오지 못했습니다.".into());
+                            }
+                        }
+                        Ok(false) => {}
+                        Err(e) => self.auth_error = Some(e),
+                    }
+                }
+                BgMessage::FollowToggled(ch_id, res) => {
+                    self.follow_busy = false;
+                    match res {
+                        Ok(now_following) => {
+                            if let Some(stream) = &mut self.current_stream
+                                && stream.channel_id == ch_id
+                            {
+                                stream.is_following = Some(now_following);
+                            }
+                            if self.sidebar_tab == SidebarTab::Following {
+                                self.refresh_sidebar_lives(ctx);
+                            }
+                        }
+                        Err(e) => self.auth_error = Some(e),
                     }
                 }
             }
@@ -346,7 +515,7 @@ impl ChzzkViewerApp {
 
                     ui.add_space(10.0);
 
-                    let search_w = (ui.available_width() - 210.0).clamp(180.0, 420.0);
+                    let search_w = (ui.available_width() - 360.0).clamp(160.0, 380.0);
                     let resp = ui.add(
                         egui::TextEdit::singleline(&mut self.search_input)
                             .desired_width(search_w)
@@ -370,6 +539,35 @@ impl ChzzkViewerApp {
                         {
                             self.show_sidebar = !self.show_sidebar;
                         }
+
+                        let logged_nick = self
+                            .user_status
+                            .as_ref()
+                            .filter(|u| u.logged_in)
+                            .map(|u| u.nickname.clone().unwrap_or_else(|| "로그인됨".into()));
+
+                        if let Some(nick) = logged_nick {
+                            if ui.button("로그아웃").clicked() {
+                                self.logout();
+                            }
+                            ui.label(RichText::new(nick).strong().color(ACCENT));
+                        } else if ui
+                            .add_enabled(
+                                !self.login_in_progress,
+                                egui::Button::new(if self.login_in_progress {
+                                    "로그인 중..."
+                                } else {
+                                    "네이버 로그인"
+                                }),
+                            )
+                            .clicked()
+                        {
+                            self.start_login(ctx);
+                        }
+
+                        if let Some(err) = &self.auth_error {
+                            ui.colored_label(Color32::from_rgb(255, 110, 110), err);
+                        }
                     });
                 });
             });
@@ -388,7 +586,24 @@ impl ChzzkViewerApp {
             )
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("인기 생방송").strong().size(14.5));
+                    let prev_tab = self.sidebar_tab;
+                    if ui
+                        .selectable_label(self.sidebar_tab == SidebarTab::Popular, "인기")
+                        .clicked()
+                    {
+                        self.sidebar_tab = SidebarTab::Popular;
+                    }
+                    if ui
+                        .selectable_label(self.sidebar_tab == SidebarTab::Following, "팔로우")
+                        .clicked()
+                    {
+                        self.sidebar_tab = SidebarTab::Following;
+                    }
+                    if self.sidebar_tab != prev_tab {
+                        self.sidebar_error = None;
+                        self.refresh_sidebar_lives(ctx);
+                    }
+
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
                             .add_enabled(!self.sidebar_loading, egui::Button::new("새로고침"))
@@ -399,6 +614,24 @@ impl ChzzkViewerApp {
                     });
                 });
                 ui.add_space(4.0);
+
+                if self.sidebar_tab == SidebarTab::Following && !self.is_logged_in() {
+                    ui.add_space(12.0);
+                    ui.label(
+                        RichText::new("팔로우 중인 생방송을 보려면\n네이버 로그인이 필요합니다.")
+                            .small()
+                            .color(Color32::from_gray(175)),
+                    );
+                    ui.add_space(6.0);
+                    if ui
+                        .add_enabled(!self.login_in_progress, egui::Button::new("네이버 로그인"))
+                        .clicked()
+                    {
+                        self.start_login(ctx);
+                    }
+                    return;
+                }
+
                 ui.add(
                     egui::TextEdit::singleline(&mut self.sidebar_filter)
                         .desired_width(f32::INFINITY)
@@ -406,7 +639,12 @@ impl ChzzkViewerApp {
                 );
                 ui.add_space(6.0);
 
-                if self.sidebar_loading && self.sidebar_lives.is_empty() {
+                let active_list = match self.sidebar_tab {
+                    SidebarTab::Popular => &self.sidebar_lives,
+                    SidebarTab::Following => &self.following_lives,
+                };
+
+                if self.sidebar_loading && active_list.is_empty() {
                     ui.label(RichText::new("불러오는 중...").color(Color32::from_gray(170)));
                 }
                 if let Some(err) = &self.sidebar_error {
@@ -417,7 +655,7 @@ impl ChzzkViewerApp {
                 let mut clicked_channel: Option<String> = None;
 
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    for live in &self.sidebar_lives {
+                    for live in active_list {
                         let Some(ch) = live.channel.as_ref() else {
                             continue;
                         };
@@ -527,6 +765,7 @@ impl ChzzkViewerApp {
                 ui.horizontal(|ui| {
                     let heading = match &self.feed_mode {
                         FeedMode::Popular => "인기 생방송".to_string(),
+                        FeedMode::Following => "팔로우 중인 생방송".to_string(),
                         FeedMode::Category(cat) => format!("{} 생방송", cat.category_value),
                         FeedMode::Search(kw) => format!("'{kw}' 검색 결과"),
                     };
@@ -556,6 +795,16 @@ impl ChzzkViewerApp {
                                 .clicked()
                             {
                                 next_mode = Some(FeedMode::Popular);
+                            }
+                            if self.is_logged_in()
+                                && ui
+                                    .selectable_label(
+                                        self.feed_mode == FeedMode::Following,
+                                        "팔로우 중",
+                                    )
+                                    .clicked()
+                            {
+                                next_mode = Some(FeedMode::Following);
                             }
                             for cat in &self.categories {
                                 let selected = matches!(
@@ -751,12 +1000,22 @@ impl ChzzkViewerApp {
                 )
                 .show(ui, |ui| {
                     ui.horizontal_centered(|ui| {
+                        let mut follow_action: Option<(String, bool)> = None;
                         if let Some(stream) = &self.current_stream {
                             ui.label(
                                 RichText::new(&stream.channel_name)
                                     .strong()
                                     .color(ACCENT),
                             );
+                            if let Some(is_following) = stream.is_following {
+                                let label = if is_following { "팔로잉 ✓" } else { "+ 팔로우" };
+                                if ui
+                                    .add_enabled(!self.follow_busy, egui::Button::new(label))
+                                    .clicked()
+                                {
+                                    follow_action = Some((stream.channel_id.clone(), !is_following));
+                                }
+                            }
                             ui.add(
                                 egui::Label::new(
                                     RichText::new(&stream.live_title)
@@ -785,6 +1044,10 @@ impl ChzzkViewerApp {
                                 RichText::new("재생 중인 방송이 없습니다.")
                                     .color(Color32::from_gray(150)),
                             );
+                        }
+
+                        if let Some((ch_id, target)) = follow_action {
+                            self.toggle_follow(ch_id, target, ctx);
                         }
 
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

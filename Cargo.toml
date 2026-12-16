@@ -13,6 +13,7 @@ eframe = { version = "0.38.1", default-features = false, features = [
     "links",
     "system_fonts",
 ] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 libloading = "0.9"
 parking_lot = "0.13"
 serde = { version = "1", features = ["derive"] }

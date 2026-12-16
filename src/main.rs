@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod chzzk;
+mod image_cache;
 mod player;
 mod ui;
 
@@ -10,8 +11,8 @@ fn main() -> eframe::Result<()> {
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("CHZZK Native Viewer")
-            .with_inner_size([1280.0, 760.0])
-            .with_min_inner_size([720.0, 460.0]),
+            .with_inner_size([1320.0, 800.0])
+            .with_min_inner_size([760.0, 500.0]),
         ..Default::default()
     };
 

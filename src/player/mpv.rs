@@ -682,6 +682,7 @@ impl MpvPlayer {
     }
 
     pub fn load_url(&self, url: &str) -> Result<()> {
+        self.set_property_str("pause", "no");
         let cmd = CString::new("loadfile")?;
         let curl = CString::new(url)?;
         let args = [cmd.as_ptr(), curl.as_ptr(), std::ptr::null()];

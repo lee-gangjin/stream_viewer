@@ -145,12 +145,22 @@ pub fn parse_channel_id(input: &str) -> Result<String> {
     }
 
     let without_query = trimmed.split(['?', '#']).next().unwrap_or(trimmed);
-    let candidate = without_query
+    let segments: Vec<&str> = without_query
         .trim_end_matches('/')
-        .rsplit('/')
-        .next()
-        .unwrap_or(without_query);
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .collect();
 
+    // Prefer a 32-char hex channel ID if present in URL segments (handles /<id>/live, /live/<id>, etc.).
+    if let Some(hex_id) = segments
+        .iter()
+        .rev()
+        .find(|s| s.len() == 32 && s.chars().all(|c| c.is_ascii_hexdigit()))
+    {
+        return Ok((*hex_id).to_string());
+    }
+
+    let candidate = segments.last().copied().unwrap_or(without_query);
     if candidate.is_empty() {
         bail!("Invalid channel ID or URL: {input}");
     }

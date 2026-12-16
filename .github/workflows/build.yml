@@ -3,6 +3,8 @@ name: Build Windows Binary
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - '**.md'
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -20,10 +22,8 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
 
-      - name: Check & Test
-        run: |
-          cargo check --all-targets
-          cargo test
+      - name: Test
+        run: cargo test
 
       - name: Build release binary
         run: cargo build --release

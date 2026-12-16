@@ -35,6 +35,7 @@ const MPV_RENDER_PARAM_API_TYPE: c_int = 1;
 const MPV_RENDER_PARAM_OPENGL_INIT_PARAMS: c_int = 2;
 const MPV_RENDER_PARAM_OPENGL_FBO: c_int = 3;
 const MPV_RENDER_PARAM_FLIP_Y: c_int = 4;
+const MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME: c_int = 12;
 
 const MPV_RENDER_UPDATE_FRAME: u64 = 1;
 
@@ -424,6 +425,7 @@ impl MpvRenderBridge {
                     internal_format: 0,
                 };
                 let mut flip_y: c_int = 1;
+                let mut block_target: c_int = 0;
                 let mut params = [
                     mpv_render_param {
                         kind: MPV_RENDER_PARAM_OPENGL_FBO,
@@ -432,6 +434,10 @@ impl MpvRenderBridge {
                     mpv_render_param {
                         kind: MPV_RENDER_PARAM_FLIP_Y,
                         data: (&raw mut flip_y).cast(),
+                    },
+                    mpv_render_param {
+                        kind: MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME,
+                        data: (&raw mut block_target).cast(),
                     },
                     mpv_render_param {
                         kind: MPV_RENDER_PARAM_INVALID,
@@ -542,6 +548,7 @@ impl MpvPlayer {
             (7, "estimated-vf-fps", MPV_FORMAT_DOUBLE),
             (8, "demuxer-cache-duration", MPV_FORMAT_DOUBLE),
             (9, "track-list/count", MPV_FORMAT_INT64),
+            (10, "vid", MPV_FORMAT_STRING),
         ] {
             let cprop = CString::new(prop)?;
             unsafe { (api.mpv_observe_property)(handle, id, cprop.as_ptr(), fmt) };
@@ -619,6 +626,7 @@ impl MpvPlayer {
                             let tracks = read_video_tracks(&api_bg, h);
                             let mut st = state_bg.lock();
                             st.has_video = true;
+                            st.buffering = false;
                             st.last_error = None;
                             st.tracks = tracks;
                             ctx_bg.request_repaint();
@@ -626,6 +634,7 @@ impl MpvPlayer {
                         MPV_EVENT_END_FILE => {
                             let mut st = state_bg.lock();
                             st.has_video = false;
+                            st.buffering = false;
                             if !ev_ref.data.is_null() {
                                 let end = unsafe { &*(ev_ref.data as *const mpv_event_end_file) };
                                 if end.error < 0 {
@@ -861,7 +870,7 @@ fn refresh_observed_state(
                 state.lock().cache_duration = v;
             }
         }
-        9 => {
+        9 | 10 => {
             let tracks = read_video_tracks(api, h);
             state.lock().tracks = tracks;
         }

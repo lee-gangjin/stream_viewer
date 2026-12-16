@@ -21,6 +21,7 @@ pub struct ChzzkViewerApp {
     player_init_error: Option<String>,
 
     channel_input: String,
+    sidebar_filter: String,
     lives: Vec<LiveSummary>,
     lives_loading: bool,
     lives_error: Option<String>,
@@ -60,6 +61,7 @@ impl ChzzkViewerApp {
             player,
             player_init_error,
             channel_input: String::new(),
+            sidebar_filter: String::new(),
             lives: Vec::new(),
             lives_loading: false,
             lives_error: None,
@@ -89,7 +91,10 @@ impl ChzzkViewerApp {
         let ctx = ctx.clone();
 
         thread::spawn(move || {
-            let res = client.fetch_popular_lives(25).map_err(|e| format!("{e:#}"));
+            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                client.fetch_popular_lives(25).map_err(|e| format!("{e:#}"))
+            }))
+            .unwrap_or_else(|_| Err("인기 생방송 요청 중 내부 오류가 발생했습니다.".into()));
             let _ = tx.send(BgMessage::LivesLoaded(res));
             ctx.request_repaint();
         });
@@ -109,7 +114,10 @@ impl ChzzkViewerApp {
         let ctx = ctx.clone();
 
         thread::spawn(move || {
-            let res = client.resolve_live_stream(&trimmed).map_err(|e| format!("{e:#}"));
+            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                client.resolve_live_stream(&trimmed).map_err(|e| format!("{e:#}"))
+            }))
+            .unwrap_or_else(|_| Err("방송 정보 조회 중 내부 오류가 발생했습니다.".into()));
             let _ = tx.send(BgMessage::StreamResolved(res));
             ctx.request_repaint();
         });
@@ -276,6 +284,11 @@ impl eframe::App for ChzzkViewerApp {
                             }
                         });
                     });
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.sidebar_filter)
+                            .desired_width(f32::INFINITY)
+                            .hint_text("채널 / 제목 / 카테고리 필터..."),
+                    );
                     ui.separator();
 
                     if self.lives_loading && self.lives.is_empty() {
@@ -285,6 +298,7 @@ impl eframe::App for ChzzkViewerApp {
                         ui.colored_label(Color32::from_rgb(255, 110, 110), err);
                     }
 
+                    let filter_lower = self.sidebar_filter.trim().to_lowercase();
                     let mut clicked_channel: Option<String> = None;
                     egui::ScrollArea::vertical().show(ui, |ui| {
                         for live in &self.lives {
@@ -294,14 +308,21 @@ impl eframe::App for ChzzkViewerApp {
                             let Some(ch_id) = ch.channel_id.as_ref() else {
                                 continue;
                             };
+                            let ch_name = ch.channel_name.as_deref().unwrap_or("Unknown");
+                            let title = live.live_title.as_deref().unwrap_or("Untitled");
+                            let cat = live.live_category_value.as_deref().unwrap_or("");
+                            if !filter_lower.is_empty()
+                                && !ch_name.to_lowercase().contains(&filter_lower)
+                                && !title.to_lowercase().contains(&filter_lower)
+                                && !cat.to_lowercase().contains(&filter_lower)
+                            {
+                                continue;
+                            }
                             let is_active = self
                                 .current_stream
                                 .as_ref()
                                 .is_some_and(|s| &s.channel_id == ch_id);
 
-                            let ch_name = ch.channel_name.as_deref().unwrap_or("Unknown");
-                            let title = live.live_title.as_deref().unwrap_or("Untitled");
-                            let cat = live.live_category_value.as_deref().unwrap_or("");
                             let viewers = live.concurrent_user_count.unwrap_or(0);
                             let adult = live.adult == Some(true);
 

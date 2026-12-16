@@ -252,6 +252,7 @@ pub struct PlaybackState {
     pub tracks: Vec<VideoTrackInfo>,
     pub last_error: Option<String>,
     pub has_video: bool,
+    pub catchup_active: bool,
 }
 
 struct VideoFbo {
@@ -525,13 +526,17 @@ impl MpvPlayer {
             ("hwdec", "auto-safe"),
             ("profile", "low-latency"),
             ("framedrop", "vo"),
+            ("video-sync", "audio"),
+            ("audio-buffer", "0.05"),
             ("scale", "spline36"),
-            ("dscale", "mitchell"),
+            ("dscale", "spline36"),
             ("cscale", "spline36"),
             ("cache", "yes"),
-            ("demuxer-max-bytes", "16MiB"),
-            ("demuxer-max-back-bytes", "4MiB"),
-            ("cache-secs", "4"),
+            ("demuxer-max-bytes", "4MiB"),
+            ("demuxer-max-back-bytes", "1MiB"),
+            ("cache-secs", "0.5"),
+            ("demuxer-readahead-secs", "0.5"),
+            ("demuxer-lavf-o", "fflags=+nobuffer,flags=+low_delay"),
             ("user-agent", CHZZK_USER_AGENT),
             ("http-header-fields", "Referer: https://chzzk.naver.com/"),
             ("keep-open", "no"),
@@ -710,6 +715,7 @@ impl MpvPlayer {
 
     pub fn load_url(&self, url: &str) -> Result<()> {
         self.set_property_str("pause", "no");
+        self.set_property_str("speed", "1.0");
         let cmd = CString::new("loadfile")?;
         let curl = CString::new(url)?;
         let args = [cmd.as_ptr(), curl.as_ptr(), std::ptr::null()];
@@ -897,7 +903,31 @@ fn refresh_observed_state(
         }
         8 => {
             if let Some(v) = get_prop_f64(api, h, "demuxer-cache-duration") {
-                state.lock().cache_duration = v;
+                let speed_cmd: Option<&str> = {
+                    let mut st = state.lock();
+                    st.cache_duration = v;
+                    if st.has_video && !st.paused {
+                        if v > 1.2 && !st.catchup_active {
+                            st.catchup_active = true;
+                            Some("1.06")
+                        } else if v <= 0.45 && st.catchup_active {
+                            st.catchup_active = false;
+                            Some("1.0")
+                        } else {
+                            None
+                        }
+                    } else if st.catchup_active {
+                        st.catchup_active = false;
+                        Some("1.0")
+                    } else {
+                        None
+                    }
+                };
+                if let Some(spd) = speed_cmd
+                    && let (Ok(cn), Ok(cv)) = (CString::new("speed"), CString::new(spd))
+                {
+                    unsafe { (api.mpv_set_property_string)(h, cn.as_ptr(), cv.as_ptr()) };
+                }
             }
         }
         9 | 10 => {

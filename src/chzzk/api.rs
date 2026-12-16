@@ -1,5 +1,6 @@
 use anyhow::{Context, Result, anyhow, bail};
 use std::time::Duration;
+use ureq::tls::{TlsConfig, TlsProvider};
 
 use super::models::{
     ApiResponse, LiveDetail, LivePlayback, LiveSummary, LivesContent, ResolvedStream,
@@ -15,6 +16,11 @@ impl ChzzkClient {
     pub fn new() -> Self {
         let config = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(10)))
+            .tls_config(
+                TlsConfig::builder()
+                    .provider(TlsProvider::NativeTls)
+                    .build(),
+            )
             .build();
         Self {
             agent: config.into(),

@@ -687,19 +687,6 @@ pub fn paint_icon_fullscreen(
     }
 }
 
-pub fn paint_icon_chat(painter: &egui::Painter, c: Pos2, color: Color32) {
-    let rect = Rect::from_center_size(Pos2::new(c.x, c.y - 1.0), Vec2::new(14.0, 10.5));
-    painter.rect_stroke(rect, CornerRadius::same(3), Stroke::new(1.5, color), StrokeKind::Inside);
-    painter.line_segment(
-        [Pos2::new(c.x - 3.5, rect.bottom()), Pos2::new(c.x - 5.0, rect.bottom() + 3.2)],
-        Stroke::new(1.5, color),
-    );
-    painter.line_segment(
-        [Pos2::new(c.x - 5.0, rect.bottom() + 3.2), Pos2::new(c.x - 0.5, rect.bottom())],
-        Stroke::new(1.5, color),
-    );
-}
-
 // ============================================================================
 // Banners & Skeletons
 // ============================================================================

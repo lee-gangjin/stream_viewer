@@ -1,4 +1,5 @@
 mod channel;
+mod chat_panel;
 mod home;
 mod player_bar;
 mod sidebar;
@@ -17,8 +18,10 @@ use crate::image_cache::ThumbnailCache;
 use crate::platforms::PlatformKind;
 use crate::platforms::chzzk::api::{ChzzkClient, looks_like_channel_target};
 use crate::platforms::chzzk::auth;
+use crate::platforms::chzzk::chat::ChatSession;
 use crate::platforms::chzzk::models::{
-    CategorySummary, ChannelDetail, ChannelPageData, LiveSummary, ResolvedStream, UserStatus,
+    CategorySummary, ChannelDetail, ChannelPageData, EmojiItem, LiveSummary, ResolvedStream,
+    UserStatus,
 };
 use crate::player::mpv::MpvPlayer;
 
@@ -55,6 +58,7 @@ enum BgMessage {
     UserStatusLoaded(Result<UserStatus, String>),
     LoginFinished(Result<bool, String>),
     FollowToggled(String, Result<bool, String>),
+    EmojiPacksLoaded(String, Result<Vec<EmojiItem>, String>),
 }
 
 pub struct StreamViewerApp {
@@ -98,6 +102,9 @@ pub struct StreamViewerApp {
     pub(crate) use_llhls: bool,
 
     pub(crate) show_sidebar: bool,
+    pub(crate) show_chat: bool,
+    pub(crate) chat_session: Option<ChatSession>,
+    pub(crate) chat_input: String,
     pub(crate) last_pointer_move: Instant,
 
     bg_tx: Sender<BgMessage>,
@@ -158,6 +165,9 @@ impl StreamViewerApp {
             current_stream: None,
             use_llhls: true,
             show_sidebar: true,
+            show_chat: true,
+            chat_session: None,
+            chat_input: String::new(),
             last_pointer_move: Instant::now(),
             bg_tx,
             bg_rx,
@@ -217,7 +227,7 @@ impl StreamViewerApp {
         });
     }
 
-    pub(crate) fn logout(&mut self) {
+    pub(crate) fn logout(&mut self, ctx: &egui::Context) {
         let _ = auth::clear_cookies();
         self.client.set_cookies(None);
         self.user_status = None;
@@ -232,6 +242,40 @@ impl StreamViewerApp {
         if self.feed_mode == FeedMode::Following {
             self.feed_mode = FeedMode::Popular;
         }
+        if let Some(stream) = self.current_stream.clone() {
+            self.start_chat_for_stream(&stream, ctx);
+        }
+    }
+
+    fn start_chat_for_stream(&mut self, stream: &ResolvedStream, ctx: &egui::Context) {
+        let Some(chat_cid) = stream.chat_channel_id.clone() else {
+            self.chat_session = None;
+            return;
+        };
+        let uid = self
+            .user_status
+            .as_ref()
+            .filter(|u| u.logged_in)
+            .and_then(|u| u.user_id_hash.clone());
+        self.chat_session = Some(ChatSession::connect(
+            stream.channel_id.clone(),
+            chat_cid,
+            uid,
+            Arc::clone(&self.client),
+            ctx.clone(),
+        ));
+
+        let client = Arc::clone(&self.client);
+        let ch_id = stream.channel_id.clone();
+        let tx = self.bg_tx.clone();
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            let res = client
+                .fetch_emoji_packs(&ch_id)
+                .map_err(|e| format!("{e:#}"));
+            let _ = tx.send(BgMessage::EmojiPacksLoaded(ch_id, res));
+            ctx.request_repaint();
+        });
     }
 
     pub(crate) fn toggle_follow(
@@ -413,6 +457,9 @@ impl StreamViewerApp {
 
     fn poll_background(&mut self, ctx: &egui::Context) {
         self.thumbs.poll(ctx);
+        if let Some(session) = &mut self.chat_session {
+            session.poll();
+        }
         while let Ok(msg) = self.bg_rx.try_recv() {
             match msg {
                 BgMessage::SidebarLivesLoaded(tab, res) => {
@@ -452,6 +499,7 @@ impl StreamViewerApp {
                     match res {
                         Ok(stream) => {
                             self.load_resolved_stream(&stream);
+                            self.start_chat_for_stream(&stream, ctx);
                             self.current_stream = Some(stream);
                             self.stream_error = None;
                             self.last_pointer_move = Instant::now();
@@ -467,8 +515,11 @@ impl StreamViewerApp {
                             if self.sidebar_tab == SidebarTab::Following {
                                 self.refresh_sidebar_lives(ctx);
                             }
+                            if let Some(stream) = self.current_stream.clone() {
+                                self.start_chat_for_stream(&stream, ctx);
+                            }
                         } else {
-                            self.logout();
+                            self.logout(ctx);
                         }
                     }
                     Err(e) => self.auth_error = Some(e),
@@ -538,6 +589,14 @@ impl StreamViewerApp {
                         Err(e) => self.auth_error = Some(e),
                     }
                 }
+                BgMessage::EmojiPacksLoaded(ch_id, res) => {
+                    if let Ok(packs) = res
+                        && let Some(session) = &mut self.chat_session
+                        && session.channel_id == ch_id
+                    {
+                        session.set_emoji_packs(packs);
+                    }
+                }
             }
         }
     }
@@ -564,8 +623,7 @@ impl StreamViewerApp {
                 self.show_sidebar = !self.show_sidebar;
             }
             if i.key_pressed(egui::Key::C) && self.view == MainView::Player {
-                self.player_notice =
-                    Some("실시간 채팅 패널은 Phase 2에서 구현 예정입니다.".into());
+                self.show_chat = !self.show_chat;
                 self.last_pointer_move = Instant::now();
             }
             if i.key_pressed(egui::Key::F) && self.view == MainView::Player {
@@ -620,6 +678,10 @@ impl eframe::App for StreamViewerApp {
             self.render_sidebar(ui, &ctx);
         }
 
+        if self.view == MainView::Player && self.show_chat {
+            self.render_chat_panel(ui, &ctx);
+        }
+
         match self.view {
             MainView::Home => self.render_home(ui, &ctx),
             MainView::Channel => self.render_channel(ui, &ctx),
@@ -631,6 +693,7 @@ impl eframe::App for StreamViewerApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.chat_session.take();
         self.player.take();
     }
 }

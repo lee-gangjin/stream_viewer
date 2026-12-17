@@ -291,7 +291,7 @@ impl StreamViewerApp {
                             )
                             .clicked()
                             {
-                                self.logout();
+                                self.logout(ctx);
                             }
 
                             // Profile status chip

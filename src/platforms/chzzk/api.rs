@@ -9,9 +9,9 @@ use super::auth::NaverCookies;
 use crate::platforms::{PlatformKind, PlatformProvider};
 use super::models::{
     ApiResponse, CategoriesContent, CategorySummary, ChannelDetail, ChannelPageData,
-    ChannelVideosContent, FollowingLivesContent, LiveDetail, LivePlayback, LiveSummary,
-    LivesContent, ResolvedStream, SearchChannelsContent, SearchLivesContent, UserStatus,
-    VideoSummary,
+    ChannelVideosContent, ChatAccessTokenContent, EmojiItem, EmojiPacksContent,
+    FollowingLivesContent, LiveDetail, LivePlayback, LiveSummary, LivesContent, ResolvedStream,
+    SearchChannelsContent, SearchLivesContent, UserStatus, VideoSummary,
 };
 
 pub const CHZZK_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -45,10 +45,18 @@ impl ChzzkClient {
         self.cookie_header.read().is_some()
     }
 
+    pub fn cookie_header_cloned(&self) -> Option<String> {
+        self.cookie_header.read().clone()
+    }
+
     fn apply_common_headers<B>(&self, mut req: ureq::RequestBuilder<B>) -> ureq::RequestBuilder<B> {
         req = req
             .header("User-Agent", CHZZK_USER_AGENT)
-            .header("Referer", "https://chzzk.naver.com/");
+            .header("Origin", "https://chzzk.naver.com")
+            .header("Referer", "https://chzzk.naver.com/")
+            .header("Accept", "application/json, text/plain, */*")
+            .header("Front-Client-Platform-Type", "PC")
+            .header("Front-Client-Product-Type", "web");
         if let Some(cookie) = self.cookie_header.read().as_deref() {
             req = req.header("Cookie", cookie);
         }
@@ -198,34 +206,98 @@ impl ChzzkClient {
             .and_then(|f| f.following)
     }
 
-    /// Follow or unfollow a channel (requires login cookies).
+    /// Follow or unfollow a channel (requires login cookies) and verify actual server state.
     pub fn set_follow(&self, channel_id: &str, follow: bool) -> Result<bool> {
         if !self.has_cookies() {
             bail!("팔로우하려면 로그인이 필요합니다.");
         }
-        let url = format!("https://api.chzzk.naver.com/service/v1/channels/{channel_id}/follow");
-        let resp: ApiResponse<serde_json::Value> = if follow {
+        let id = parse_channel_id(channel_id)?;
+        let url = format!("https://api.chzzk.naver.com/service/v1/channels/{id}/follow");
+
+        let mut http_resp = if follow {
             self.apply_common_headers(self.agent.post(&url))
+                .config()
+                .http_status_as_error(false)
+                .build()
+                .header("Content-Type", "application/json")
                 .send_empty()
-                .with_context(|| format!("Failed to POST {url}"))?
-                .body_mut()
-                .read_json()?
+                .with_context(|| format!("팔로우 요청 전송 실패: {url}"))?
         } else {
             self.apply_common_headers(self.agent.delete(&url))
+                .config()
+                .http_status_as_error(false)
+                .build()
                 .call()
-                .with_context(|| format!("Failed to DELETE {url}"))?
-                .body_mut()
-                .read_json()?
+                .with_context(|| format!("언팔로우 요청 전송 실패: {url}"))?
         };
 
-        if resp.code != 200 {
+        let status = http_resp.status().as_u16();
+        let body_text = http_resp.body_mut().read_to_string().unwrap_or_default();
+        let parsed: Option<ApiResponse<serde_json::Value>> = serde_json::from_str(&body_text).ok();
+
+        if status == 401 || status == 403 {
+            let msg = parsed
+                .and_then(|p| p.message)
+                .filter(|m| !m.is_empty())
+                .unwrap_or_else(|| "로그인 세션이 만료되었거나 권한이 없습니다.".into());
+            bail!("팔로우 변경 실패 (HTTP {status}): {msg} — 네이버 로그인을 다시 진행해 주세요.");
+        }
+
+        if status >= 400 {
+            let msg = parsed
+                .and_then(|p| p.message)
+                .filter(|m| !m.is_empty())
+                .unwrap_or_else(|| body_text.chars().take(180).collect());
+            bail!("팔로우 변경 실패 (HTTP {status}): {msg}");
+        }
+
+        if let Some(api_resp) = parsed
+            && api_resp.code != 200
+        {
             bail!(
                 "팔로우 변경 실패 ({}): {}",
-                resp.code,
-                resp.message.unwrap_or_default()
+                api_resp.code,
+                api_resp.message.unwrap_or_default()
             );
         }
-        Ok(follow)
+
+        // Re-query channel detail personalData to confirm the change persisted on the Naver account.
+        match self.fetch_channel_following(&id) {
+            Some(actual) if actual == follow => Ok(actual),
+            Some(actual) => bail!(
+                "서버가 팔로우 요청을 수락했으나 실제 계정 상태가 일치하지 않습니다 (기대: {}, 실제: {}). 네이버 재로그인 후 다시 시도해 주세요.",
+                if follow { "팔로우" } else { "언팔로우" },
+                if actual { "팔로우" } else { "언팔로우" }
+            ),
+            None => bail!(
+                "팔로우 요청 후 계정 반영 여부를 확인할 수 없습니다. 로그인 세션이 만료되었을 수 있으니 재로그인해 주세요."
+            ),
+        }
+    }
+
+    /// Fetch short-lived access token required for CHZZK real-time chat WebSocket.
+    pub fn fetch_chat_access_token(&self, chat_channel_id: &str) -> Result<ChatAccessTokenContent> {
+        let cid = percent_encode(chat_channel_id.trim());
+        let url = format!(
+            "https://comm-api.game.naver.com/nng_main/v1/chats/access-token?channelId={cid}&chatType=STREAMING"
+        );
+        self.get_api(&url)
+    }
+
+    /// Fetch channel emoji packs (`{:emoji_id:}`) for chat rendering & emoji picker.
+    pub fn fetch_emoji_packs(&self, channel_id: &str) -> Result<Vec<EmojiItem>> {
+        let id = parse_channel_id(channel_id)?;
+        let url = format!("https://api.chzzk.naver.com/service/v1/channels/{id}/emoji-packs");
+        let content: EmojiPacksContent = self.get_api(&url)?;
+        let mut items = Vec::new();
+        for pack in content
+            .emoji_packs
+            .into_iter()
+            .chain(content.subscription_emoji_packs)
+        {
+            items.extend(pack.emojis);
+        }
+        Ok(items)
     }
 
     /// Download raw image bytes (capped at 2 MiB to prevent memory spikes).
@@ -394,8 +466,8 @@ mod tests {
     use super::{looks_like_channel_target, parse_channel_id, percent_encode};
     use crate::platforms::chzzk::models::{
         ApiResponse, CategoriesContent, ChannelDetail, ChannelVideosContent,
-        FollowingLivesContent, LiveDetail, LivePlayback, LivesContent, SearchChannelsContent,
-        SearchLivesContent, UserStatus,
+        ChatAccessTokenContent, EmojiPacksContent, FollowingLivesContent, LiveDetail, LivePlayback,
+        LivesContent, SearchChannelsContent, SearchLivesContent, UserStatus,
     };
 
     #[test]
@@ -550,5 +622,30 @@ mod tests {
         }"#;
         let vids: ApiResponse<ChannelVideosContent> = serde_json::from_str(vids_json).unwrap();
         assert_eq!(vids.content.unwrap().data[0].video_no, Some(16692285));
+
+        let token_json = r#"{
+            "code": 200,
+            "content": {
+                "accessToken": "tok_abc",
+                "extraToken": "ext_xyz",
+                "realNameAuth": true
+            }
+        }"#;
+        let tok: ApiResponse<ChatAccessTokenContent> = serde_json::from_str(token_json).unwrap();
+        let tok = tok.content.unwrap();
+        assert_eq!(tok.access_token, "tok_abc");
+        assert_eq!(tok.extra_token.as_deref(), Some("ext_xyz"));
+
+        let emoji_json = r#"{
+            "code": 200,
+            "content": {
+                "emojiPacks": [{ "emojis": [{ "emojiId": "e1", "imageUrl": "https://cdn/e1.png" }] }],
+                "subscriptionEmojiPacks": [{ "emojis": [{ "emojiId": "s1", "imageUrl": "https://cdn/s1.png" }] }]
+            }
+        }"#;
+        let ep: ApiResponse<EmojiPacksContent> = serde_json::from_str(emoji_json).unwrap();
+        let ep = ep.content.unwrap();
+        assert_eq!(ep.emoji_packs[0].emojis[0].emoji_id, "e1");
+        assert_eq!(ep.subscription_emoji_packs[0].emojis[0].emoji_id, "s1");
     }
 }

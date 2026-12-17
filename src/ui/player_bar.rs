@@ -16,7 +16,7 @@ use super::theme::{
 };
 use super::widgets::{
     custom_volume_slider, error_banner, icon_button, notice_banner, paint_badge,
-    paint_bottom_scrim, paint_icon_chat, paint_icon_fullscreen, paint_icon_play_pause,
+    paint_bottom_scrim, paint_icon_fullscreen, paint_icon_play_pause,
     paint_icon_stop, paint_icon_volume, paint_top_scrim,
 };
 use super::{MainView, StreamViewerApp};
@@ -548,19 +548,28 @@ impl StreamViewerApp {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!is_fullscreen));
                 }
 
-                // Chat panel toggle (C) — Phase 2 placeholder
-                let chat_btn = icon_button(
+                // Chat panel toggle (C)
+                let chat_label = if self.show_chat {
+                    "채팅 켜짐 (C)"
+                } else {
+                    "채팅 (C)"
+                };
+                if faded_pill(
                     ui,
                     ui.make_persistent_id("pb_chat_toggle"),
-                    Vec2::splat(34.0),
+                    chat_label,
+                    self.show_chat,
                     true,
-                    Some(alpha),
-                    paint_icon_chat,
+                    alpha,
                 )
-                .on_hover_text("실시간 채팅 (C) — Phase 2 구현 예정");
-                if chat_btn.clicked() {
-                    self.player_notice =
-                        Some("실시간 채팅 패널은 Phase 2에서 구현 예정입니다.".into());
+                .on_hover_text(if self.show_chat {
+                    "채팅 패널 닫기 (C)"
+                } else {
+                    "채팅 패널 열기 (C)"
+                })
+                .clicked()
+                {
+                    self.show_chat = !self.show_chat;
                 }
 
                 // LL-HLS low-latency toggle

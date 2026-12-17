@@ -283,3 +283,35 @@ pub struct ResolvedStream {
     pub llhls_url: Option<String>,
     pub is_following: Option<bool>,
 }
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatAccessTokenContent {
+    pub access_token: String,
+    pub extra_token: Option<String>,
+    #[serde(default)]
+    pub real_name_auth: Option<bool>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmojiItem {
+    pub emoji_id: String,
+    pub image_url: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmojiPack {
+    #[serde(default)]
+    pub emojis: Vec<EmojiItem>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmojiPacksContent {
+    #[serde(default)]
+    pub emoji_packs: Vec<EmojiPack>,
+    #[serde(default)]
+    pub subscription_emoji_packs: Vec<EmojiPack>,
+}

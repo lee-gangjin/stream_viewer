@@ -267,3 +267,86 @@ pub fn format_viewers(count: u64) -> String {
         format!("{count}명")
     }
 }
+
+/// Parses `"YYYY-MM-DD HH:MM:SS"` (KST, UTC+9) into elapsed seconds from start until now.
+pub fn elapsed_secs_from_kst(open_date: &str) -> Option<u64> {
+    let start_epoch = parse_kst_datetime_epoch(open_date)?;
+    let now_epoch = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs() as i64;
+    if now_epoch >= start_epoch {
+        Some((now_epoch - start_epoch) as u64)
+    } else {
+        Some(0)
+    }
+}
+
+pub fn format_uptime_short(open_date: &str) -> Option<String> {
+    let secs = elapsed_secs_from_kst(open_date)?;
+    let total_mins = secs / 60;
+    let h = total_mins / 60;
+    let m = total_mins % 60;
+    if h > 0 {
+        Some(format!("{h}시간 {m}분째"))
+    } else if total_mins > 0 {
+        Some(format!("{total_mins}분째"))
+    } else {
+        Some("방금 시작".to_string())
+    }
+}
+
+pub fn format_uptime_full(open_date: &str) -> Option<String> {
+    let secs = elapsed_secs_from_kst(open_date)?;
+    let total_mins = secs / 60;
+    let h = total_mins / 60;
+    let m = total_mins % 60;
+    if h > 0 {
+        Some(format!("{h}시간 {m}분째 방송 중"))
+    } else if total_mins > 0 {
+        Some(format!("{total_mins}분째 방송 중"))
+    } else {
+        Some("방금 방송 시작".to_string())
+    }
+}
+
+fn parse_kst_datetime_epoch(s: &str) -> Option<i64> {
+    let s = s.trim();
+    let (date_part, time_part) = s.split_once([' ', 'T'])?;
+    let mut dp = date_part.split('-');
+    let y: i64 = dp.next()?.parse().ok()?;
+    let m: i64 = dp.next()?.parse().ok()?;
+    let d: i64 = dp.next()?.parse().ok()?;
+
+    let time_clean = time_part.split(['.', '+', 'Z']).next().unwrap_or(time_part);
+    let mut tp = time_clean.split(':');
+    let hh: i64 = tp.next()?.parse().ok()?;
+    let mm: i64 = tp.next()?.parse().ok()?;
+    let ss: i64 = tp.next().unwrap_or("0").parse().ok()?;
+
+    // Howard Hinnant's days_from_civil algorithm (1970-01-01 = day 0)
+    let y_adj = y - if m <= 2 { 1 } else { 0 };
+    let era = y_adj.div_euclid(400);
+    let yoe = y_adj.rem_euclid(400);
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+
+    let kst_secs = days * 86400 + hh * 3600 + mm * 60 + ss;
+    Some(kst_secs - 9 * 3600)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_kst_datetime_epoch;
+
+    #[test]
+    fn parses_kst_datetime_to_utc_epoch() {
+        // 1970-01-01 09:00:00 KST == Unix epoch 0
+        assert_eq!(parse_kst_datetime_epoch("1970-01-01 09:00:00"), Some(0));
+        // 2026-12-17 18:30:46 KST == 2026-12-17 09:30:46 UTC
+        let a = parse_kst_datetime_epoch("2026-12-17 18:30:46").unwrap();
+        let b = parse_kst_datetime_epoch("2026-12-17 19:30:46").unwrap();
+        assert_eq!(b - a, 3600);
+    }
+}

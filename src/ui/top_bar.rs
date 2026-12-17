@@ -218,7 +218,11 @@ impl StreamViewerApp {
                                 .font(font(FONT_BODY))
                                 .text_color(TEXT_PRIMARY)
                                 .desired_width(input_rect.width())
-                                .hint_text("스트리머 / 방송 검색 또는 채널 URL 입력"),
+                                .hint_text(
+                                    egui::RichText::new("스트리머 / 방송 검색 또는 채널 URL 입력")
+                                        .font(font(FONT_BODY))
+                                        .color(TEXT_SECONDARY),
+                                ),
                         );
                         enter_pressed =
                             resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));

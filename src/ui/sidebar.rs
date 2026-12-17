@@ -163,7 +163,11 @@ impl StreamViewerApp {
                             .font(font(FONT_BODY))
                             .text_color(TEXT_PRIMARY)
                             .desired_width(f_input_rect.width())
-                            .hint_text("목록 내 빠른 필터..."),
+                            .hint_text(
+                                egui::RichText::new("목록 내 빠른 필터...")
+                                    .font(font(FONT_BODY))
+                                    .color(TEXT_SECONDARY),
+                            ),
                     );
                 });
                 if has_filter {

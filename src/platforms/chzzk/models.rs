@@ -47,6 +47,7 @@ pub struct FollowingLiveItem {
     pub concurrent_user_count: Option<u64>,
     pub live_category_value: Option<String>,
     pub adult: Option<bool>,
+    pub open_date: Option<String>,
     pub channel: Option<ChannelSummary>,
     pub live_info: Option<LiveInfoPayload>,
 }
@@ -60,6 +61,7 @@ pub struct LiveInfoPayload {
     pub concurrent_user_count: Option<u64>,
     pub live_category_value: Option<String>,
     pub adult: Option<bool>,
+    pub open_date: Option<String>,
 }
 
 impl FollowingLiveItem {
@@ -74,6 +76,7 @@ impl FollowingLiveItem {
                 concurrent_user_count: info.concurrent_user_count.or(self.concurrent_user_count),
                 live_category_value: info.live_category_value.or(self.live_category_value),
                 adult: info.adult.or(self.adult),
+                open_date: info.open_date.or(self.open_date),
                 channel: self.channel,
             }
         } else {
@@ -86,6 +89,7 @@ impl FollowingLiveItem {
                 concurrent_user_count: self.concurrent_user_count,
                 live_category_value: self.live_category_value,
                 adult: self.adult,
+                open_date: self.open_date,
                 channel: self.channel,
             }
         }
@@ -105,6 +109,7 @@ pub struct LiveSummary {
     pub concurrent_user_count: Option<u64>,
     pub live_category_value: Option<String>,
     pub adult: Option<bool>,
+    pub open_date: Option<String>,
     pub channel: Option<ChannelSummary>,
 }
 
@@ -243,6 +248,7 @@ pub struct LiveDetail {
     pub status: Option<String>,
     pub concurrent_user_count: Option<u64>,
     pub adult: Option<bool>,
+    pub open_date: Option<String>,
     pub chat_channel_id: Option<String>,
     pub live_category_value: Option<String>,
     pub live_playback_json: Option<String>,
@@ -303,6 +309,7 @@ pub struct ResolvedStream {
     pub live_title: String,
     pub category: String,
     pub concurrent_users: u64,
+    pub open_date: Option<String>,
     pub chat_channel_id: Option<String>,
     pub soop_chat: Option<SoopChatConnectInfo>,
     pub hls_url: String,

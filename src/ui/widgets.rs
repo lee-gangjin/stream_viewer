@@ -13,7 +13,8 @@ use super::theme::{
     ACCENT, BG_APP, BG_HOVER, BG_PANEL, BG_SURFACE, DANGER, FONT_BODY, FONT_CARD_TITLE, FONT_META,
     LIVE_RED, RADIUS_BADGE, RADIUS_CARD, RADIUS_CONTROL, SOOP_BLUE, SPACE_1, SPACE_2, SPACE_3,
     TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, accent_soft, bg_overlay, bold_font, border_hairline,
-    danger_soft, font, format_duration, format_viewers, lerp_color, scrim_color, with_alpha,
+    danger_soft, font, format_duration, format_uptime_short, format_viewers, lerp_color,
+    scrim_color, with_alpha,
 };
 
 pub enum CardAction {
@@ -1061,8 +1062,8 @@ pub fn render_live_card(
             );
         }
 
-        // Top-left LIVE badge + optional 19 badge at top-right
-        paint_badge(
+        // Top-left LIVE badge + optional uptime pill + optional 19 badge at top-right
+        let live_rect = paint_badge(
             ui.painter(),
             Pos2::new(thumb_rect.left() + SPACE_2, thumb_rect.top() + SPACE_2),
             "LIVE",
@@ -1073,6 +1074,20 @@ pub fn render_live_card(
             20.0,
             RADIUS_BADGE,
         );
+
+        if let Some(uptime) = live.open_date.as_deref().and_then(format_uptime_short) {
+            paint_badge(
+                ui.painter(),
+                Pos2::new(live_rect.right() + SPACE_1, thumb_rect.top() + SPACE_2),
+                &uptime,
+                font(FONT_META),
+                bg_overlay(),
+                TEXT_PRIMARY,
+                6.0,
+                20.0,
+                RADIUS_BADGE,
+            );
+        }
 
         if adult {
             paint_badge_right_aligned(

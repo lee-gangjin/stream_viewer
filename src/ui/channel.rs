@@ -9,7 +9,7 @@ use super::theme::{
     ACCENT, BG_APP, BG_HOVER, BG_PANEL, BG_SURFACE, FONT_BODY, FONT_META, FONT_PAGE_TITLE,
     FONT_SECTION_TITLE, LIVE_RED, RADIUS_BADGE, RADIUS_CARD, RADIUS_CARD_LG, SOOP_BLUE, SPACE_2,
     SPACE_3, SPACE_4, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, accent_soft, bold_font, font,
-    format_viewers, lerp_color, with_alpha,
+    format_uptime_full, format_viewers, lerp_color, with_alpha,
 };
 use super::widgets::{
     PillStyle, allocate_badge, error_banner, icon_button, notice_banner, paint_badge,
@@ -425,11 +425,18 @@ impl StreamViewerApp {
                                     ui.add_space(SPACE_2);
                                     let cat = live.live_category_value.as_deref().unwrap_or("");
                                     let viewers = live.concurrent_user_count.unwrap_or(0);
+                                    let uptime_suffix = live
+                                        .open_date
+                                        .as_deref()
+                                        .and_then(format_uptime_full)
+                                        .map(|u| format!(" · {u}"))
+                                        .unwrap_or_default();
                                     ui.label(
                                         egui::RichText::new(format!(
-                                            "{} · {} 시청 중",
+                                            "{} · {} 시청 중{}",
                                             if cat.is_empty() { "라이브" } else { cat },
-                                            format_viewers(viewers)
+                                            format_viewers(viewers),
+                                            uptime_suffix
                                         ))
                                         .font(font(FONT_BODY))
                                         .color(TEXT_SECONDARY),

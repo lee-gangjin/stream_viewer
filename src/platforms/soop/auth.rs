@@ -71,6 +71,8 @@ pub fn run_login_webview() -> Result<()> {
     let mut web_ctx = WebContext::new(Some(temp_dir.clone()));
     let mut webview = Some(
         WebViewBuilder::new_with_web_context(&mut web_ctx)
+            .with_user_agent(crate::platforms::chzzk::api::CHZZK_USER_AGENT)
+            .with_new_window_req_handler(|_url, _features| wry::NewWindowResponse::Allow)
             .with_url("https://login.sooplive.co.kr/afreeca/login.php?szFrom=full&request_uri=https%3A%2F%2Fwww.sooplive.co.kr%2F")
             .with_on_page_load_handler(move |event, _url| {
                 if matches!(event, PageLoadEvent::Finished) {
@@ -124,7 +126,13 @@ fn extract_soop_cookies(webview: &wry::WebView) -> Option<SoopCookies> {
     let mut pairs: Vec<String> = Vec::new();
     let mut seen = std::collections::HashSet::new();
 
-    for target_url in ["https://www.sooplive.co.kr", "https://sooplive.co.kr"] {
+    for target_url in [
+        "https://www.sooplive.co.kr",
+        "https://sooplive.co.kr",
+        "https://www.sooplive.com",
+        "https://sooplive.com",
+        "https://login.sooplive.co.kr",
+    ] {
         if let Ok(list) = webview.cookies_for_url(target_url) {
             for c in list {
                 let name = c.name().to_string();

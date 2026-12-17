@@ -392,7 +392,11 @@ impl StreamViewerApp {
                                         .font(font(FONT_BODY))
                                         .text_color(TEXT_PRIMARY)
                                         .desired_width(te_rect.width())
-                                        .hint_text("채팅 입력..."),
+                                        .hint_text(
+                                            egui::RichText::new("채팅 입력...")
+                                                .font(font(FONT_BODY))
+                                                .color(TEXT_SECONDARY),
+                                        ),
                                 );
                                 if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
                                 {

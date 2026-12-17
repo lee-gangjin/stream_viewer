@@ -9,6 +9,15 @@ use crate::platforms::chzzk::models::{
     LiveSummary,
 };
 
+pub fn normalize_https_url(url: String) -> String {
+    let trimmed = url.trim();
+    if let Some(rest) = trimmed.strip_prefix("//") {
+        format!("https://{rest}")
+    } else {
+        trimmed.to_string()
+    }
+}
+
 pub fn soop_avatar_url(bj_id: &str) -> String {
     let lower = bj_id.trim().to_ascii_lowercase();
     let prefix: String = lower.chars().take(2).collect();
@@ -25,7 +34,7 @@ pub fn soop_thumb_url(broad_no: &str) -> String {
 
 pub fn val_as_string(v: Option<&Value>) -> Option<String> {
     match v? {
-        Value::String(s) if !s.is_empty() => Some(s.clone()),
+        Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
         Value::Number(n) => Some(n.to_string()),
         _ => None,
     }
@@ -45,19 +54,26 @@ pub fn parse_broad_list_items(arr: &[Value]) -> Vec<LiveSummary> {
             let bj_id = val_as_string(item.get("user_id"))?;
             let broad_no = val_as_string(item.get("broad_no"));
             let nick = val_as_string(item.get("user_nick")).unwrap_or_else(|| bj_id.clone());
-            let title = val_as_string(item.get("broad_title")).unwrap_or_else(|| "제목 없음".into());
+            let title = val_as_string(item.get("broad_title"))
+                .or_else(|| val_as_string(item.get("b_broad_title")))
+                .unwrap_or_else(|| "제목 없음".into());
             let thumb = val_as_string(item.get("broad_thumb"))
-                .or_else(|| broad_no.as_deref().map(soop_thumb_url));
+                .or_else(|| val_as_string(item.get("sn_url")))
+                .or_else(|| broad_no.as_deref().map(soop_thumb_url))
+                .map(normalize_https_url);
             let viewers = val_as_u64(item.get("total_view_cnt"))
                 .or_else(|| val_as_u64(item.get("current_sum_viewer")))
                 .or_else(|| val_as_u64(item.get("current_view_cnt")))
                 .unwrap_or(0);
-            let cat = val_as_string(item.get("broad_cate_name"))
+            let cat = val_as_string(item.get("category_name"))
+                .or_else(|| val_as_string(item.get("broad_cate_name")))
                 .or_else(|| val_as_string(item.get("cate_name")));
             let grade = val_as_u64(item.get("broad_grade")).unwrap_or(0);
             let adult = grade >= 19 || item.get("is_adult").and_then(|v| v.as_u64()) == Some(1);
             let avatar = val_as_string(item.get("profile_image"))
+                .map(normalize_https_url)
                 .unwrap_or_else(|| soop_avatar_url(&bj_id));
+            let open_date = val_as_string(item.get("broad_start"));
 
             Some(LiveSummary {
                 platform: PlatformKind::Soop,
@@ -68,6 +84,7 @@ pub fn parse_broad_list_items(arr: &[Value]) -> Vec<LiveSummary> {
                 concurrent_user_count: Some(viewers),
                 live_category_value: cat,
                 adult: Some(adult),
+                open_date,
                 channel: Some(ChannelSummary {
                     channel_id: Some(bj_id),
                     channel_name: Some(nick),
@@ -80,23 +97,56 @@ pub fn parse_broad_list_items(arr: &[Value]) -> Vec<LiveSummary> {
 }
 
 pub fn parse_categories_value(root: &Value, limit: usize) -> Vec<CategorySummary> {
-    let Some(arr) = root.get("data").and_then(|d| d.as_array()) else {
-        return Vec::new();
-    };
     let mut out = Vec::new();
+
+    // Primary SOOP shape: { "result": 1, "data": { "list": [ { "category_no", "category_name", "view_cnt" } ] } }
+    if let Some(list) = root
+        .get("data")
+        .and_then(|d| d.get("list"))
+        .and_then(|l| l.as_array())
+    {
+        for item in list {
+            let id = val_as_string(item.get("category_no"))
+                .or_else(|| val_as_string(item.get("cate_no")));
+            let name = val_as_string(item.get("category_name"))
+                .or_else(|| val_as_string(item.get("cate_name")));
+            if let (Some(id), Some(name)) = (id, name) {
+                out.push(CategorySummary {
+                    platform: PlatformKind::Soop,
+                    category_type: "SOOP".to_string(),
+                    category_id: id,
+                    category_value: name,
+                    concurrent_user_count: val_as_u64(item.get("view_cnt"))
+                        .or_else(|| val_as_u64(item.get("total_view_cnt"))),
+                    open_live_count: None,
+                });
+                if out.len() >= limit {
+                    return out;
+                }
+            }
+        }
+        return out;
+    }
+
+    // Fallback shape if data itself is an array
+    let Some(arr) = root.get("data").and_then(|d| d.as_array()) else {
+        return out;
+    };
     for item in arr {
         if let Some(children) = item.get("child").and_then(|c| c.as_array()) {
             for ch in children {
-                if let (Some(id), Some(name)) = (
-                    val_as_string(ch.get("cate_no")),
-                    val_as_string(ch.get("cate_name")),
-                ) {
+                let id = val_as_string(ch.get("category_no"))
+                    .or_else(|| val_as_string(ch.get("cate_no")));
+                let name = val_as_string(ch.get("category_name"))
+                    .or_else(|| val_as_string(ch.get("cate_name")));
+                if let (Some(id), Some(name)) = (id, name) {
                     out.push(CategorySummary {
                         platform: PlatformKind::Soop,
                         category_type: "SOOP".to_string(),
                         category_id: id,
                         category_value: name,
-                        concurrent_user_count: val_as_u64(ch.get("total_view_cnt"))
+                        concurrent_user_count: val_as_u64(ch.get("view_cnt"))
+                            .or_else(|| val_as_u64(ch.get("total_view_cnt")))
                             .or_else(|| val_as_u64(ch.get("current_view_cnt"))),
                         open_live_count: None,
                     });
@@ -105,20 +155,24 @@ pub fn parse_categories_value(root: &Value, limit: usize) -> Vec<CategorySummary
                     return out;
                 }
             }
-        } else if let (Some(id), Some(name)) = (
-            val_as_string(item.get("cate_no")),
-            val_as_string(item.get("cate_name")),
-        ) {
-            out.push(CategorySummary {
-                platform: PlatformKind::Soop,
-                category_type: "SOOP".to_string(),
-                category_id: id,
-                category_value: name,
-                concurrent_user_count: val_as_u64(item.get("total_view_cnt")),
-                open_live_count: None,
-            });
-            if out.len() >= limit {
-                return out;
+        } else {
+            let id = val_as_string(item.get("category_no"))
+                .or_else(|| val_as_string(item.get("cate_no")));
+            let name = val_as_string(item.get("category_name"))
+                .or_else(|| val_as_string(item.get("cate_name")));
+            if let (Some(id), Some(name)) = (id, name) {
+                out.push(CategorySummary {
+                    platform: PlatformKind::Soop,
+                    category_type: "SOOP".to_string(),
+                    category_id: id,
+                    category_value: name,
+                    concurrent_user_count: val_as_u64(item.get("view_cnt"))
+                        .or_else(|| val_as_u64(item.get("total_view_cnt"))),
+                    open_live_count: None,
+                });
+                if out.len() >= limit {
+                    return out;
+                }
             }
         }
     }
@@ -132,12 +186,15 @@ pub fn parse_station_channel_detail(bj_id: &str, root: &Value) -> ChannelDetail 
     let nick = val_as_string(st.and_then(|s| s.get("user_nick")))
         .or_else(|| val_as_string(root.get("user_nick")))
         .unwrap_or_else(|| bj_id.to_string());
-    let avatar = val_as_string(st.and_then(|s| s.get("profile_image")))
-        .or_else(|| val_as_string(root.get("profile_image")))
+    let avatar = val_as_string(root.get("profile_image"))
+        .or_else(|| val_as_string(st.and_then(|s| s.get("profile_image"))))
+        .map(normalize_https_url)
         .unwrap_or_else(|| soop_avatar_url(bj_id));
     let desc = val_as_string(st.and_then(|s| s.get("station_introduce")))
-        .or_else(|| val_as_string(st.and_then(|s| s.get("station_title"))));
-    let fans = val_as_u64(st.and_then(|s| s.get("fan_count")))
+        .or_else(|| val_as_string(st.and_then(|s| s.get("station_title"))))
+        .or_else(|| val_as_string(st.and_then(|s| s.get("station_name"))));
+    let fans = val_as_u64(st.and_then(|s| s.get("upd")).and_then(|u| u.get("fan_cnt")))
+        .or_else(|| val_as_u64(st.and_then(|s| s.get("fan_count"))))
         .or_else(|| val_as_u64(st.and_then(|s| s.get("bookmark_no"))));
     let is_live = br
         .and_then(|b| b.get("broad_no"))

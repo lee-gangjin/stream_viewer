@@ -14,8 +14,9 @@ use crate::platforms::{PlatformKind, PlatformProvider};
 
 use super::auth::SoopCookies;
 use super::models::{
-    PlayerLiveApiResponse, StreamAssignResponse, parse_broad_list_items, parse_categories_value,
-    parse_station_channel_detail, soop_avatar_url, soop_thumb_url, val_as_string, val_as_u64,
+    PlayerLiveApiResponse, StreamAssignResponse, normalize_https_url, parse_broad_list_items,
+    parse_categories_value, parse_station_channel_detail, soop_avatar_url, soop_thumb_url,
+    val_as_string, val_as_u64,
 };
 
 pub struct SoopClient {
@@ -138,18 +139,14 @@ impl SoopClient {
     }
 
     pub fn fetch_popular_lives(&self, size: usize) -> Result<Vec<LiveSummary>> {
-        let form = format!(
-            "szType=get_broad_list&szOrder=view_cnt&nPageNo=1&nListCnt={size}&szLocation=main"
-        );
+        let url = "https://live.sooplive.co.kr/api/main_broad_list_api.php?selectType=action&selectValue=all&orderType=view_cnt&pageNo=1&lang=ko_KR";
         let root: Value = self
             .apply_headers(
-                self.agent
-                    .post("https://live.sooplive.co.kr/api/main_broad_list_api.php"),
+                self.agent.get(url),
                 "https://www.sooplive.co.kr/",
                 "https://www.sooplive.co.kr",
             )
-            .header("Content-Type", "application/x-www-form-urlencoded")
-            .send(form.as_bytes())
+            .call()
             .context("SOOP 인기 방송 목록 요청 실패")?
             .body_mut()
             .read_json()
@@ -188,19 +185,17 @@ impl SoopClient {
         category_id: &str,
         size: usize,
     ) -> Result<Vec<LiveSummary>> {
-        let form = format!(
-            "szType=get_broad_list&selectType=cate&selectValue={}&szOrder=view_cnt&nPageNo=1&nListCnt={size}",
+        let url = format!(
+            "https://live.sooplive.co.kr/api/main_broad_list_api.php?selectType=cate&selectValue={}&orderType=view_cnt&pageNo=1&lang=ko_KR",
             percent_encode(category_id)
         );
         let root: Value = self
             .apply_headers(
-                self.agent
-                    .post("https://live.sooplive.co.kr/api/main_broad_list_api.php"),
+                self.agent.get(&url),
                 "https://www.sooplive.co.kr/",
                 "https://www.sooplive.co.kr",
             )
-            .header("Content-Type", "application/x-www-form-urlencoded")
-            .send(form.as_bytes())
+            .call()
             .context("SOOP 카테고리 방송 목록 요청 실패")?
             .body_mut()
             .read_json()
@@ -299,6 +294,7 @@ impl SoopClient {
                 let nick = val_as_string(item.get("user_nick")).unwrap_or_else(|| id.clone());
                 let avatar = val_as_string(item.get("profile_img"))
                     .or_else(|| val_as_string(item.get("profile_image")))
+                    .map(normalize_https_url)
                     .unwrap_or_else(|| soop_avatar_url(&id));
                 let fans = val_as_u64(item.get("fan_count"))
                     .or_else(|| val_as_u64(item.get("bookmark_no")));
@@ -351,15 +347,19 @@ impl SoopClient {
                 status: Some("OPEN".to_string()),
                 concurrent_user_count: Some(viewers),
                 adult: Some(val_as_u64(b.get("broad_grade")).unwrap_or(0) >= 19),
+                open_date: val_as_string(b.get("broad_start")),
                 chat_channel_id: Some(bno),
-                live_category_value: val_as_string(b.get("category"))
+                live_category_value: val_as_string(b.get("category_name"))
+                    .or_else(|| val_as_string(b.get("category")))
                     .or_else(|| val_as_string(b.get("cate_name"))),
                 live_playback_json: None,
                 channel: None,
             })
         });
 
-        let vods_url = format!("https://chapi.sooplive.co.kr/api/{bj_id}/vods?page=1&per_page=12");
+        let vods_url = format!(
+            "https://chapi.sooplive.co.kr/api/{bj_id}/vods/all?page=1&per_page=12&orderby=reg_date"
+        );
         let videos: Vec<VideoSummary> = self
             .apply_headers(
                 self.agent.get(&vods_url),
@@ -372,16 +372,24 @@ impl SoopClient {
             .and_then(|v| v.get("data").and_then(|d| d.as_array()).cloned())
             .unwrap_or_default()
             .into_iter()
-            .map(|v| VideoSummary {
-                video_no: val_as_u64(v.get("title_no")).or_else(|| val_as_u64(v.get("vod_no"))),
-                video_title: val_as_string(v.get("title_name"))
-                    .or_else(|| val_as_string(v.get("title"))),
-                duration: val_as_u64(v.get("total_file_duration"))
-                    .map(|ms| if ms > 100_000 { ms / 1000 } else { ms }),
-                read_count: val_as_u64(v.get("view_cnt"))
-                    .or_else(|| val_as_u64(v.get("read_cnt"))),
-                publish_date: val_as_string(v.get("reg_date")),
-                thumbnail_image_url: val_as_string(v.get("thumb")),
+            .map(|v| {
+                let ucc = v.get("ucc");
+                let count = v.get("count");
+                VideoSummary {
+                    video_no: val_as_u64(v.get("title_no")).or_else(|| val_as_u64(v.get("vod_no"))),
+                    video_title: val_as_string(v.get("title_name"))
+                        .or_else(|| val_as_string(v.get("title"))),
+                    duration: val_as_u64(ucc.and_then(|u| u.get("total_file_duration")))
+                        .or_else(|| val_as_u64(v.get("total_file_duration")))
+                        .map(|ms| if ms > 100_000 { ms / 1000 } else { ms }),
+                    read_count: val_as_u64(count.and_then(|c| c.get("read_cnt")))
+                        .or_else(|| val_as_u64(v.get("view_cnt")))
+                        .or_else(|| val_as_u64(v.get("read_cnt"))),
+                    publish_date: val_as_string(v.get("reg_date")),
+                    thumbnail_image_url: val_as_string(ucc.and_then(|u| u.get("thumb")))
+                        .or_else(|| val_as_string(v.get("thumb")))
+                        .map(normalize_https_url),
+                }
             })
             .collect();
 
@@ -431,15 +439,34 @@ impl SoopClient {
 
     pub fn resolve_live_stream(&self, input: &str) -> Result<ResolvedStream> {
         let (bj_id, maybe_bno) = parse_soop_target(input)?;
+        let station_page = self.fetch_channel_page(&bj_id).ok();
         let bno = match maybe_bno {
             Some(b) => b,
-            None => {
-                let page = self.fetch_channel_page(&bj_id)?;
-                page.live
-                    .and_then(|l| l.live_id.map(|id| id.to_string()))
-                    .ok_or_else(|| anyhow!("SOOP 방송이 오프라인 상태입니다 ({bj_id})"))?
-            }
+            None => station_page
+                .as_ref()
+                .and_then(|p| p.live.as_ref())
+                .and_then(|l| l.live_id.map(|id| id.to_string()))
+                .ok_or_else(|| anyhow!("SOOP 방송이 오프라인 상태입니다 ({bj_id})"))?,
         };
+        let station_users = station_page
+            .as_ref()
+            .and_then(|p| p.live.as_ref())
+            .and_then(|l| l.concurrent_user_count)
+            .unwrap_or(0);
+        let station_cat = station_page
+            .as_ref()
+            .and_then(|p| p.live.as_ref())
+            .and_then(|l| l.live_category_value.clone())
+            .unwrap_or_default();
+        let station_open_date = station_page
+            .as_ref()
+            .and_then(|p| p.live.as_ref())
+            .and_then(|l| l.open_date.clone());
+        let station_following = station_page
+            .as_ref()
+            .and_then(|p| p.detail.personal_data.as_ref())
+            .and_then(|pd| pd.following.as_ref())
+            .and_then(|f| f.following);
 
         let play_referer = format!("https://play.sooplive.co.kr/{bj_id}/{bno}");
         let play_origin = "https://play.sooplive.co.kr";
@@ -549,8 +576,9 @@ impl SoopClient {
             channel_id: bj_id,
             channel_name: ch_name,
             live_title: title,
-            category: String::new(),
-            concurrent_users: 0,
+            category: station_cat,
+            concurrent_users: station_users,
+            open_date: station_open_date,
             chat_channel_id: Some(bno),
             soop_chat,
             hls_url,
@@ -558,7 +586,7 @@ impl SoopClient {
             http_referer: Some(play_referer),
             http_origin: Some(play_origin.to_string()),
             http_cookie: self.cookie_header_cloned(),
-            is_following: None,
+            is_following: station_following,
         })
     }
 }
@@ -682,29 +710,53 @@ mod tests {
             "user_id": "bj01",
             "user_nick": "숲스트리머",
             "broad_title": "테스트 방송",
-            "current_sum_viewer": "4321",
-            "broad_cate_name": "게임",
-            "broad_grade": 0
+            "broad_thumb": "//liveimg.sooplive.com/m/12345?100",
+            "total_view_cnt": "4321",
+            "category_name": "게임",
+            "broad_grade": "0"
         })];
         let lives = parse_broad_list_items(&arr);
         assert_eq!(lives.len(), 1);
         assert_eq!(lives[0].platform, PlatformKind::Soop);
         assert_eq!(lives[0].concurrent_user_count, Some(4321));
         assert_eq!(
+            lives[0].live_image_url.as_deref(),
+            Some("https://liveimg.sooplive.com/m/12345?100")
+        );
+        assert_eq!(lives[0].live_category_value.as_deref(), Some("게임"));
+        assert_eq!(
             lives[0].channel.as_ref().unwrap().channel_name.as_deref(),
             Some("숲스트리머")
         );
 
+        let cats_json = json!({
+            "result": 1,
+            "data": {
+                "list": [
+                    { "category_no": "00130000", "category_name": "토크/캠방", "view_cnt": 31702 }
+                ]
+            }
+        });
+        let cats = parse_categories_value(&cats_json, 10);
+        assert_eq!(cats.len(), 1);
+        assert_eq!(cats[0].category_id, "00130000");
+        assert_eq!(cats[0].category_value, "토크/캠방");
+
         let st = json!({
+            "profile_image": "//profile.img.sooplive.co.kr/LOGO/bj/bj01/bj01.jpg",
             "station": {
                 "user_nick": "숲스트리머",
-                "fan_count": 50000,
+                "upd": { "fan_cnt": 758412 },
                 "station_introduce": "안녕하세요"
             },
             "broad": { "broad_no": 12345 }
         });
         let detail = parse_station_channel_detail("bj01", &st);
         assert_eq!(detail.open_live, Some(true));
-        assert_eq!(detail.follower_count, Some(50000));
+        assert_eq!(detail.follower_count, Some(758412));
+        assert_eq!(
+            detail.channel_image_url.as_deref(),
+            Some("https://profile.img.sooplive.co.kr/LOGO/bj/bj01/bj01.jpg")
+        );
     }
 }

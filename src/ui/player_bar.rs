@@ -13,8 +13,8 @@ use crate::platforms::PlatformKind;
 use super::theme::{
     ACCENT, BG_HOVER, BG_PANEL, BG_SURFACE, FONT_BODY, FONT_META, LIVE_RED, RADIUS_BADGE,
     RADIUS_CARD, RADIUS_CARD_LG, RADIUS_CONTROL, SPACE_2, SPACE_3, TEXT_MUTED, TEXT_PRIMARY,
-    TEXT_SECONDARY, accent_soft, bg_overlay, bold_font, border_hairline, font, format_viewers,
-    lerp_color, with_alpha,
+    TEXT_SECONDARY, accent_soft, bg_overlay, bold_font, border_hairline, font,
+    format_uptime_full, format_viewers, lerp_color, with_alpha,
 };
 use super::widgets::{
     allocate_badge, custom_volume_slider, error_banner, icon_button, notice_banner, paint_badge,
@@ -321,6 +321,11 @@ impl StreamViewerApp {
                                     "  ·  {}",
                                     format_viewers(stream.concurrent_users)
                                 ));
+                                if let Some(uptime) =
+                                    stream.open_date.as_deref().and_then(format_uptime_full)
+                                {
+                                    meta_suffix.push_str(&format!("  ·  {uptime}"));
+                                }
 
                                 let mut title_job = LayoutJob::default();
                                 title_job.append(

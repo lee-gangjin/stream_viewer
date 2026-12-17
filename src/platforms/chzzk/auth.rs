@@ -85,6 +85,8 @@ pub fn run_login_webview() -> Result<()> {
     let mut web_ctx = WebContext::new(Some(temp_dir.clone()));
     let mut webview = Some(
         WebViewBuilder::new_with_web_context(&mut web_ctx)
+            .with_user_agent(crate::platforms::chzzk::api::CHZZK_USER_AGENT)
+            .with_new_window_req_handler(|_url, _features| wry::NewWindowResponse::Allow)
             .with_url("https://nid.naver.com/nidlogin.login?url=https%3A%2F%2Fchzzk.naver.com%2F")
             .with_on_page_load_handler(move |event, _url| {
                 if matches!(event, PageLoadEvent::Finished) {

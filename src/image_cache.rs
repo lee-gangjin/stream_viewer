@@ -18,7 +18,7 @@ struct LoadedThumb {
     image: Option<ColorImage>,
 }
 
-/// Strict-capacity FIFO thumbnail texture cache shared across CHZZK & SOOP.
+/// Strict-capacity FIFO thumbnail texture cache for CHZZK thumbnails & avatars.
 pub struct ThumbnailCache {
     agent: ureq::Agent,
     textures: HashMap<String, TextureHandle>,
@@ -95,15 +95,10 @@ impl ThumbnailCache {
 
         thread::spawn(move || {
             let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let referer = if url_owned.contains("sooplive") || url_owned.contains("afreeca") {
-                    "https://www.sooplive.co.kr/"
-                } else {
-                    "https://chzzk.naver.com/"
-                };
                 let mut resp = agent
                     .get(&url_owned)
                     .header("User-Agent", CHZZK_USER_AGENT)
-                    .header("Referer", referer)
+                    .header("Referer", "https://chzzk.naver.com/")
                     .call()
                     .ok()?;
 

@@ -3,7 +3,6 @@ use eframe::egui::{
     Stroke, StrokeKind, Vec2,
 };
 
-use crate::platforms::PlatformKind;
 use crate::platforms::chat_types::{
     ChatConnectionState, ChatMessage, ChatMessageKind, ChatSegment,
 };
@@ -201,13 +200,8 @@ impl StreamViewerApp {
                 }
 
                 // Bottom composer + dynamic send error banner (auto-sized, never clips!)
-                let session_platform = self
-                    .chat_session
-                    .as_ref()
-                    .map(|s| s.platform)
-                    .unwrap_or(PlatformKind::Chzzk);
-                let logged_in = self.is_logged_in_for(session_platform);
-                let login_busy = self.login_in_progress_for(session_platform);
+                let logged_in = self.is_logged_in();
+                let login_busy = self.login_in_progress;
                 let send_error = self
                     .chat_session
                     .as_ref()
@@ -483,13 +477,7 @@ impl StreamViewerApp {
                                     }
                                 } else {
                                     for msg in &session.messages {
-                                        render_chat_row(
-                                            ui,
-                                            session.platform,
-                                            msg,
-                                            &mut self.thumbs,
-                                            ctx,
-                                        );
+                                        render_chat_row(ui, msg, &mut self.thumbs, ctx);
                                     }
                                 }
                                 ui.add_space(SPACE_2);
@@ -508,12 +496,7 @@ impl StreamViewerApp {
             self.show_chat = false;
         }
         if trigger_login {
-            let plat = self
-                .chat_session
-                .as_ref()
-                .map(|s| s.platform)
-                .unwrap_or(PlatformKind::Chzzk);
-            self.start_login_for(plat, ctx);
+            self.start_login(ctx);
         }
         if let Some(txt) = send_msg
             && let Some(session) = &mut self.chat_session
@@ -560,7 +543,6 @@ fn render_chat_skeleton(ui: &mut egui::Ui) {
 
 fn render_chat_row(
     ui: &mut egui::Ui,
-    platform: PlatformKind,
     msg: &ChatMessage,
     thumbs: &mut crate::image_cache::ThumbnailCache,
     ctx: &egui::Context,
@@ -583,13 +565,10 @@ fn render_chat_row(
                                     .color(msg.nickname_color),
                             );
                             if amount > 0 {
-                                let label = match platform {
-                                    PlatformKind::Soop => format!("별풍선 {amount}개"),
-                                    _ => format!(
-                                        "치즈 {}",
-                                        format_viewers(amount).replace("명", "")
-                                    ),
-                                };
+                                let label = format!(
+                                    "치즈 {}",
+                                    format_viewers(amount).replace("명", "")
+                                );
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     ui.label(
                                         egui::RichText::new(label)

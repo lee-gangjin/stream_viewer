@@ -44,23 +44,20 @@
   - 고정 공지 배너, 닉네임 색상/배지, 치즈콘·구독티콘(`{:emoji_id:}`) 인라인 렌더링, 이모지 피커, 한글 IME 입력창
 - [ ] **채팅 전송(송신) 실환경 점검 및 보완 (나중에 진행)**
   - 한글 IME Enter 제출 조건 개선 (`lost_focus` + IME 조합 확정 처리)
-  - 치지직(`cmd: 3101`) / SOOP(`0005`) 실제 채팅 송신 응답 및 오류 피드백 검증
+  - 치지직(`cmd: 3101`) 실제 채팅 송신 응답 및 오류 피드백 검증
 - [ ] **메모리 점검**
   - 채팅 활성화 상태로 고화력 방송 30분 이상 시청하며 Chrome 대비 RAM 사용량 확인
 
 ---
 
-## 4. 장기 전략: `stream_viewer` (치지직 + SOOP 통합)
+## 4. 기타 기능 상태
 
-- [x] **공통 코어·플랫폼 분리 및 통합 UI (`[전체 / 치지직 / 숲]`)**
-  - `src/platforms/{mod.rs, chat_types.rs, chzzk/, soop/}` 분리 및 `ThumbnailCache`/`MpvPlayer` 동적 헤더 지원 완료
-  - 통합 홈·사이드바(`[전체 / 치지직 / 숲]`) 및 플랫폼별 뱃지·계정 관리 팝업 구현
-- [x] **SOOP 연동 (목록/검색/채널/HLS 재생 + WebView2 로그인 + 바이너리 WebSocket 채팅)**
-  - `src/platforms/soop/auth.rs` (`--login-soop`, `AuthTicket`), `api.rs` (`broad_list`, `categoryList`, `liveSearch`, `station`, `player_live_api`, `broad_stream_assign`), `chat.rs` (`\x1b\t` 바이너리 프로토콜) 구현
 - [x] **Always On Top (`A` 단축키 + 상단/플레이어 핀 토글)**
   - `ViewportCommand::WindowLevel` 기반 항상 위에 고정 기능 구현
-- [ ] **SOOP 실환경 실행 테스트**
-  - 실제 SOOP 생방송 재생(`Referer` + `aid`), WebView2 로그인(`AuthTicket`), 채팅 송수신 동작 확인
+- [x] **방송 업타임 표기 (`open_date`)**
+  - 홈 카드(`1시간 23분째 방송 중`) 및 플레이어 상단/채널 라이브 배너 경과 시간 표기
+- [x] **SOOP(숲) 연동 제거 및 치지직 단일 뷰어로 단순화 (`stream_viewer` 이름 유지)**
+  - 한국 IP 비그리드 CDN 540p 제한으로 인해 `src/platforms/soop/` 및 멀티 플랫폼 전환 UI 제거, 치지직 전용 1080p·LL-HLS 뷰어로 정리
 
 ---
 

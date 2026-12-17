@@ -62,6 +62,7 @@ pub enum ChatCommand {
 }
 
 pub struct ChatSession {
+    #[allow(dead_code)]
     pub platform: PlatformKind,
     pub channel_id: String,
     pub state: ChatConnectionState,

@@ -380,7 +380,6 @@ impl ChzzkClient {
             concurrent_users: detail.concurrent_user_count.unwrap_or(0),
             open_date: detail.open_date,
             chat_channel_id: detail.chat_channel_id,
-            soop_chat: None,
             hls_url: primary_hls,
             llhls_url,
             http_referer: Some("https://chzzk.naver.com/".to_string()),

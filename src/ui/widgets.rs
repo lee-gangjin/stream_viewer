@@ -6,20 +6,19 @@ use eframe::egui::{
 };
 
 use crate::image_cache::ThumbnailCache;
-use crate::platforms::PlatformKind;
 use crate::platforms::chzzk::models::{ChannelDetail, LiveSummary, VideoSummary};
 
 use super::theme::{
     ACCENT, BG_APP, BG_HOVER, BG_PANEL, BG_SURFACE, DANGER, FONT_BODY, FONT_CARD_TITLE, FONT_META,
-    LIVE_RED, RADIUS_BADGE, RADIUS_CARD, RADIUS_CONTROL, SOOP_BLUE, SPACE_1, SPACE_2, SPACE_3,
-    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, accent_soft, bg_overlay, bold_font, border_hairline,
-    danger_soft, font, format_duration, format_uptime_short, format_viewers, lerp_color,
-    scrim_color, with_alpha,
+    LIVE_RED, RADIUS_BADGE, RADIUS_CARD, RADIUS_CONTROL, SPACE_1, SPACE_2, SPACE_3, TEXT_MUTED,
+    TEXT_PRIMARY, TEXT_SECONDARY, accent_soft, bg_overlay, bold_font, border_hairline, danger_soft,
+    font, format_duration, format_uptime_short, format_viewers, lerp_color, scrim_color,
+    with_alpha,
 };
 
 pub enum CardAction {
-    Play(PlatformKind, String),
-    OpenChannel(PlatformKind, String),
+    Play(String),
+    OpenChannel(String),
 }
 
 // ============================================================================
@@ -997,8 +996,7 @@ pub fn render_live_card(
     live: &LiveSummary,
     card_w: f32,
     thumb_h: f32,
-    current_target: Option<(PlatformKind, &str)>,
-    show_platform_badge: bool,
+    current_channel_id: Option<&str>,
     thumbs: &mut ThumbnailCache,
     ctx: &egui::Context,
 ) -> Option<CardAction> {
@@ -1009,16 +1007,16 @@ pub fn render_live_card(
     let cat = live.live_category_value.as_deref().unwrap_or("");
     let viewers = live.concurrent_user_count.unwrap_or(0);
     let adult = live.adult == Some(true);
-    let is_active = current_target == Some((live.platform, ch_id.as_str()));
+    let is_active = current_channel_id == Some(ch_id.as_str());
 
     // Fixed consistent card height: 16:9 thumb + 10px gap + 74px fixed meta block
     let meta_h = 74.0;
     let total_h = thumb_h + 10.0 + meta_h;
-    let card_id = ui.make_persistent_id(("live_card", live.platform, ch_id));
+    let card_id = ui.make_persistent_id(("live_card", ch_id));
     let mut channel_clicked = false;
     let mut card_clicked = false;
 
-    ui.push_id((live.platform, ch_id.as_str()), |ui| {
+    ui.push_id(ch_id.as_str(), |ui| {
         let (card_rect, _) = ui.allocate_exact_size(Vec2::new(card_w, total_h), Sense::hover());
         let thumb_rect = Rect::from_min_size(card_rect.min, Vec2::new(card_w, thumb_h));
 
@@ -1115,24 +1113,6 @@ pub fn render_live_card(
             20.0,
             RADIUS_BADGE,
         );
-
-        if show_platform_badge {
-            let plat_fg = match live.platform {
-                PlatformKind::Soop => SOOP_BLUE,
-                _ => ACCENT,
-            };
-            paint_badge_right_aligned(
-                ui.painter(),
-                Pos2::new(thumb_rect.right() - SPACE_2, thumb_rect.bottom() - 28.0),
-                live.platform.label(),
-                bold_font(FONT_META),
-                bg_overlay(),
-                plat_fg,
-                6.0,
-                20.0,
-                RADIUS_BADGE,
-            );
-        }
 
         if thumb_resp.clicked() {
             card_clicked = true;
@@ -1240,15 +1220,9 @@ pub fn render_live_card(
     });
 
     if channel_clicked {
-        Some(CardAction::OpenChannel(live.platform, ch_id.clone()))
+        Some(CardAction::OpenChannel(ch_id.clone()))
     } else if card_clicked {
-        let target = live
-            .stream_id
-            .as_ref()
-            .filter(|_| live.platform == PlatformKind::Soop)
-            .map(|bno| format!("https://play.sooplive.co.kr/{ch_id}/{bno}"))
-            .unwrap_or_else(|| ch_id.clone());
-        Some(CardAction::Play(live.platform, target))
+        Some(CardAction::Play(ch_id.clone()))
     } else {
         None
     }

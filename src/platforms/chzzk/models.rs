@@ -292,16 +292,6 @@ pub struct EncodingTrack {
 }
 
 #[derive(Debug, Clone)]
-pub struct SoopChatConnectInfo {
-    pub bj_id: String,
-    pub broad_no: String,
-    pub chat_domain: String,
-    pub chat_port: u16,
-    pub chat_no: String,
-    pub ftk: String,
-}
-
-#[derive(Debug, Clone)]
 pub struct ResolvedStream {
     pub platform: PlatformKind,
     pub channel_id: String,
@@ -311,7 +301,6 @@ pub struct ResolvedStream {
     pub concurrent_users: u64,
     pub open_date: Option<String>,
     pub chat_channel_id: Option<String>,
-    pub soop_chat: Option<SoopChatConnectInfo>,
     pub hls_url: String,
     pub llhls_url: Option<String>,
     pub http_referer: Option<String>,

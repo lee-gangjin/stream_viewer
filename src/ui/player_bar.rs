@@ -8,8 +8,6 @@ use eframe::egui::{
 };
 use eframe::egui_glow;
 
-use crate::platforms::PlatformKind;
-
 use super::theme::{
     ACCENT, BG_HOVER, BG_PANEL, BG_SURFACE, FONT_BODY, FONT_META, LIVE_RED, RADIUS_BADGE,
     RADIUS_CARD, RADIUS_CARD_LG, RADIUS_CONTROL, SPACE_2, SPACE_3, TEXT_MUTED, TEXT_PRIMARY,
@@ -130,22 +128,22 @@ impl StreamViewerApp {
                     let box_w = (rect.width() - 64.0).clamp(260.0, 520.0);
                     let err_rect = Rect::from_center_size(rect.center(), Vec2::new(box_w, 96.0));
                     ui.scope_builder(egui::UiBuilder::new().max_rect(err_rect), |ui| {
-                        let retry_target = self
+                        let retry_cid = self
                             .current_stream
                             .as_ref()
-                            .map(|s| (s.platform, s.channel_id.clone()));
+                            .map(|s| s.channel_id.clone());
                         let (retry, dismiss) = error_banner(
                             ui,
                             "player_stream_err",
                             &err,
-                            retry_target.as_ref().map(|_| "다시 연결"),
+                            retry_cid.as_ref().map(|_| "다시 연결"),
                             self.stream_error.is_some(),
                         );
                         if dismiss {
                             self.stream_error = None;
                         }
-                        if retry && let Some((plat, cid)) = retry_target {
-                            self.play_channel(plat, cid, ctx);
+                        if retry && let Some(cid) = retry_cid {
+                            self.play_channel(cid, ctx);
                         }
                     });
                 } else if self.resolving_stream {
@@ -230,8 +228,8 @@ impl StreamViewerApp {
                     paint_top_scrim(ui.painter(), rect, 82.0, (195.0 * controls_alpha) as u8);
                     let top_inner = top_overlay_rect.shrink2(Vec2::new(18.0, 10.0));
                     ui.scope_builder(egui::UiBuilder::new().max_rect(top_inner), |ui| {
-                        let mut follow_action: Option<(PlatformKind, String, bool)> = None;
-                        let mut open_channel: Option<(PlatformKind, String)> = None;
+                        let mut follow_action: Option<(String, bool)> = None;
+                        let mut open_channel: Option<String> = None;
                         let mut go_home = false;
 
                         ui.horizontal_centered(|ui| {
@@ -280,7 +278,7 @@ impl StreamViewerApp {
                                     .on_hover_text("채널 페이지 열기")
                                     .clicked()
                                 {
-                                    open_channel = Some((stream.platform, stream.channel_id.clone()));
+                                    open_channel = Some(stream.channel_id.clone());
                                 }
 
                                 // Follow toggle pill
@@ -303,7 +301,6 @@ impl StreamViewerApp {
                                     .clicked()
                                     {
                                         follow_action = Some((
-                                            stream.platform,
                                             stream.channel_id.clone(),
                                             !is_following,
                                         ));
@@ -410,14 +407,14 @@ impl StreamViewerApp {
                             }
                             self.view = MainView::Home;
                         }
-                        if let Some((plat, ch_id, target)) = follow_action {
-                            self.toggle_follow(plat, ch_id, target, ctx);
+                        if let Some((ch_id, target)) = follow_action {
+                            self.toggle_follow(ch_id, target, ctx);
                         }
-                        if let Some((plat, ch_id)) = open_channel {
+                        if let Some(ch_id) = open_channel {
                             if is_fullscreen {
                                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
                             }
-                            self.open_channel_page(plat, ch_id, ctx);
+                            self.open_channel_page(ch_id, ctx);
                         }
                     });
 
@@ -613,12 +610,8 @@ impl StreamViewerApp {
                     self.show_chat = !self.show_chat;
                 }
 
-                // LL-HLS low-latency toggle (CHZZK streams with LL-HLS)
-                if self
-                    .current_stream
-                    .as_ref()
-                    .is_some_and(|s| s.platform == PlatformKind::Chzzk)
-                {
+                // LL-HLS low-latency toggle
+                if self.current_stream.is_some() {
                     let llhls_label = if self.use_llhls {
                         "● 저지연 LL-HLS"
                     } else {

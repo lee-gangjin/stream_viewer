@@ -32,7 +32,6 @@ pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(164, 172, 185); // #A4ACB9
 pub const TEXT_MUTED: Color32 = Color32::from_rgb(110, 118, 133); // #6E7685
 
 pub const ACCENT: Color32 = Color32::from_rgb(0, 255, 163); // #00FFA3
-pub const SOOP_BLUE: Color32 = Color32::from_rgb(75, 163, 255); // #4BA3FF
 pub const LIVE_RED: Color32 = Color32::from_rgb(255, 59, 78); // #FF3B4E
 pub const DANGER: Color32 = Color32::from_rgb(255, 92, 108); // #FF5C6C
 pub const WARNING: Color32 = Color32::from_rgb(250, 204, 128); // #FACC80

@@ -2,7 +2,7 @@
 name = "stream_viewer"
 version = "0.1.0"
 edition = "2024"
-description = "Lightweight native Rust desktop stream viewer for CHZZK and SOOP"
+description = "Lightweight native Rust desktop stream viewer for CHZZK"
 
 [dependencies]
 anyhow = "1"

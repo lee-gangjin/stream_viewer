@@ -3,7 +3,8 @@ use eframe::egui::{
     Stroke, StrokeKind, Vec2,
 };
 
-use crate::platforms::chzzk::chat::{
+use crate::platforms::PlatformKind;
+use crate::platforms::chat_types::{
     ChatConnectionState, ChatMessage, ChatMessageKind, ChatSegment,
 };
 use crate::platforms::chzzk::models::EmojiItem;
@@ -200,7 +201,13 @@ impl StreamViewerApp {
                 }
 
                 // Bottom composer + dynamic send error banner (auto-sized, never clips!)
-                let logged_in = self.user_status.as_ref().is_some_and(|u| u.logged_in);
+                let session_platform = self
+                    .chat_session
+                    .as_ref()
+                    .map(|s| s.platform)
+                    .unwrap_or(PlatformKind::Chzzk);
+                let logged_in = self.is_logged_in_for(session_platform);
+                let login_busy = self.login_in_progress_for(session_platform);
                 let send_error = self
                     .chat_session
                     .as_ref()
@@ -245,7 +252,7 @@ impl StreamViewerApp {
                                         ui.make_persistent_id("chat_login_btn"),
                                         "로그인",
                                         false,
-                                        !self.login_in_progress,
+                                        !login_busy,
                                         PillStyle::Accent,
                                         30.0,
                                         12.0,
@@ -321,7 +328,6 @@ impl StreamViewerApp {
                                                                 .thumbs
                                                                 .get_or_request(
                                                                     &item.image_url,
-                                                                    &self.client,
                                                                     ctx,
                                                                 )
                                                             {
@@ -475,9 +481,9 @@ impl StreamViewerApp {
                                     for msg in &session.messages {
                                         render_chat_row(
                                             ui,
+                                            session.platform,
                                             msg,
                                             &mut self.thumbs,
-                                            &self.client,
                                             ctx,
                                         );
                                     }
@@ -498,7 +504,12 @@ impl StreamViewerApp {
             self.show_chat = false;
         }
         if trigger_login {
-            self.start_login(ctx);
+            let plat = self
+                .chat_session
+                .as_ref()
+                .map(|s| s.platform)
+                .unwrap_or(PlatformKind::Chzzk);
+            self.start_login_for(plat, ctx);
         }
         if let Some(txt) = send_msg
             && let Some(session) = &mut self.chat_session
@@ -545,9 +556,9 @@ fn render_chat_skeleton(ui: &mut egui::Ui) {
 
 fn render_chat_row(
     ui: &mut egui::Ui,
+    platform: PlatformKind,
     msg: &ChatMessage,
     thumbs: &mut crate::image_cache::ThumbnailCache,
-    client: &std::sync::Arc<crate::platforms::chzzk::api::ChzzkClient>,
     ctx: &egui::Context,
 ) {
     ui.push_id(msg.id, |ui| {
@@ -568,21 +579,25 @@ fn render_chat_row(
                                     .color(msg.nickname_color),
                             );
                             if amount > 0 {
+                                let label = match platform {
+                                    PlatformKind::Soop => format!("별풍선 {amount}개"),
+                                    _ => format!(
+                                        "치즈 {}",
+                                        format_viewers(amount).replace("명", "")
+                                    ),
+                                };
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     ui.label(
-                                        egui::RichText::new(format!(
-                                            "치즈 {}",
-                                            format_viewers(amount).replace("명", "")
-                                        ))
-                                        .font(bold_font(FONT_META))
-                                        .color(ACCENT),
+                                        egui::RichText::new(label)
+                                            .font(bold_font(FONT_META))
+                                            .color(ACCENT),
                                     );
                                 });
                             }
                         });
                         if !msg.raw_text.is_empty() {
                             ui.add_space(2.0);
-                            render_inline_body(ui, msg, thumbs, client, ctx, false);
+                            render_inline_body(ui, msg, thumbs, ctx, false);
                         }
                     });
             }
@@ -600,7 +615,7 @@ fn render_chat_row(
                                 .color(ACCENT),
                         );
                         if !msg.raw_text.is_empty() {
-                            render_inline_body(ui, msg, thumbs, client, ctx, false);
+                            render_inline_body(ui, msg, thumbs, ctx, false);
                         }
                     });
             }
@@ -623,7 +638,7 @@ fn render_chat_row(
                     .inner_margin(Margin::symmetric(10, 2))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        render_inline_body(ui, msg, thumbs, client, ctx, true);
+                        render_inline_body(ui, msg, thumbs, ctx, true);
                     });
             }
         }
@@ -634,7 +649,6 @@ fn render_inline_body(
     ui: &mut egui::Ui,
     msg: &ChatMessage,
     thumbs: &mut crate::image_cache::ThumbnailCache,
-    client: &std::sync::Arc<crate::platforms::chzzk::api::ChzzkClient>,
     ctx: &egui::Context,
     show_author: bool,
 ) {
@@ -644,7 +658,7 @@ fn render_inline_body(
         if show_author {
             for badge_url in msg.badges.iter().take(2) {
                 let (b_rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                if let Some(tex) = thumbs.get_or_request(badge_url, client, ctx) {
+                if let Some(tex) = thumbs.get_or_request(badge_url, ctx) {
                     egui::Image::new(tex)
                         .fit_to_exact_size(b_rect.size())
                         .paint_at(ui, b_rect);
@@ -712,7 +726,7 @@ fn render_inline_body(
                     ChatSegment::Emoji { id, url } => {
                         let (e_rect, e_resp) =
                             ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
-                        if let Some(tex) = thumbs.get_or_request(url, client, ctx) {
+                        if let Some(tex) = thumbs.get_or_request(url, ctx) {
                             egui::Image::new(tex)
                                 .fit_to_exact_size(e_rect.size())
                                 .paint_at(ui, e_rect);

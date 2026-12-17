@@ -1,3 +1,4 @@
+pub mod chat_types;
 pub mod chzzk;
 pub mod soop;
 
@@ -5,9 +6,11 @@ use anyhow::Result;
 
 use crate::platforms::chzzk::models::{LiveSummary, ResolvedStream};
 
-/// Supported streaming platforms inside Stream Viewer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Supported streaming platforms / feed filter modes inside Stream Viewer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum PlatformKind {
+    All,
+    #[default]
     Chzzk,
     Soop,
 }
@@ -15,8 +18,9 @@ pub enum PlatformKind {
 impl PlatformKind {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Chzzk => "CHZZK",
-            Self::Soop => "SOOP",
+            Self::All => "전체",
+            Self::Chzzk => "치지직",
+            Self::Soop => "숲",
         }
     }
 }

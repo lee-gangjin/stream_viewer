@@ -49,19 +49,15 @@
 
 ## 4. 장기 전략: `stream_viewer` (치지직 + SOOP 통합)
 
-- **진행 상태**: `src/platforms/mod.rs` (`PlatformProvider` 트레이트) + `src/platforms/chzzk/` + `src/platforms/soop/` 골격 분리 완료
-- **권장 구조 (2개 별도 앱으로 짰다가 합치지 않고, 처음부터 1개 앱 내부 모듈 분리)**
-  - 공통 코어 유지: `player`(libmpv), `ui`, `image_cache`, `auth/keyring` 저장소, CI 워크플로
-  - 공통 플랫폼 트레이트(`PlatformProvider`) 정의:
-    - 인기/팔로우 목록 조회, 검색, 스트림 URL(+필요 헤더) 해석, 채널/팔로우 토글, 채팅 스트림 연결
-  - 플랫폼별 모듈 분리:
-    - `src/platforms/chzzk/` (먼저 완성해 레퍼런스 구현으로 검증)
-    - `src/platforms/soop/` (치지직 완성 후 동일 트레이트 규격으로 구현해 합병 작업 없이 바로 연결)
-  - 통합 UI: `[전체 / 치지직 / SOOP]` 필터 및 통합 팔로우 목록 지원
-- **SOOP 연동 시 사전 확인 필요 사항**
-  - SOOP 로그인 인증(쿠키/토큰) 및 채널·생방송 API 스펙
-  - HLS 스트림 URL + 필수 HTTP 헤더(`Referer`, `User-Agent` 등) 및 최고 화질 제한 여부
-  - SOOP 실시간 채팅 WebSocket 프로토콜(치지직 JSON과 별도 패킷 파서 필요)
+- [x] **공통 코어·플랫폼 분리 및 통합 UI (`[전체 / 치지직 / 숲]`)**
+  - `src/platforms/{mod.rs, chat_types.rs, chzzk/, soop/}` 분리 및 `ThumbnailCache`/`MpvPlayer` 동적 헤더 지원 완료
+  - 통합 홈·사이드바(`[전체 / 치지직 / 숲]`) 및 플랫폼별 뱃지·계정 관리 팝업 구현
+- [x] **SOOP 연동 (목록/검색/채널/HLS 재생 + WebView2 로그인 + 바이너리 WebSocket 채팅)**
+  - `src/platforms/soop/auth.rs` (`--login-soop`, `AuthTicket`), `api.rs` (`broad_list`, `categoryList`, `liveSearch`, `station`, `player_live_api`, `broad_stream_assign`), `chat.rs` (`\x1b\t` 바이너리 프로토콜) 구현
+- [x] **Always On Top (`A` 단축키 + 상단/플레이어 핀 토글)**
+  - `ViewportCommand::WindowLevel` 기반 항상 위에 고정 기능 구현
+- [ ] **SOOP 실환경 실행 테스트**
+  - 실제 SOOP 생방송 재생(`Referer` + `aid`), WebView2 로그인(`AuthTicket`), 채팅 송수신 동작 확인
 
 ---
 

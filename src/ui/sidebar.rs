@@ -4,9 +4,11 @@ use eframe::egui::{
     text::{LayoutJob, TextFormat, TextWrapping},
 };
 
+use crate::platforms::PlatformKind;
+
 use super::theme::{
     ACCENT, BG_HOVER, BG_PANEL, BG_SURFACE, FONT_BODY, FONT_META, LIVE_RED, RADIUS_BADGE,
-    RADIUS_CARD, RADIUS_CONTROL, SIDEBAR_WIDTH, SPACE_1, SPACE_2, SPACE_3, TEXT_MUTED,
+    RADIUS_CARD, RADIUS_CONTROL, SIDEBAR_WIDTH, SOOP_BLUE, SPACE_1, SPACE_2, SPACE_3, TEXT_MUTED,
     TEXT_PRIMARY, TEXT_SECONDARY, accent_soft, bold_font, border_hairline, font, format_viewers,
     lerp_color, with_alpha,
 };
@@ -72,7 +74,18 @@ impl StreamViewerApp {
 
                 ui.add_space(SPACE_2);
 
-                if self.sidebar_tab == SidebarTab::Following && !self.is_logged_in() {
+                let active_plat = self.active_platform;
+                if self.sidebar_tab == SidebarTab::Following && !self.is_logged_in_for(active_plat) {
+                    let login_plat = match active_plat {
+                        PlatformKind::Soop => PlatformKind::Soop,
+                        _ => PlatformKind::Chzzk,
+                    };
+                    let login_busy = self.login_in_progress_for(login_plat);
+                    let prompt_msg = match active_plat {
+                        PlatformKind::Soop => "SOOP 즐겨찾기 생방송을 보려면\nSOOP 로그인이 필요합니다.",
+                        PlatformKind::Chzzk => "팔로우 중인 생방송을 보려면\n네이버 로그인이 필요합니다.",
+                        PlatformKind::All => "팔로우·즐겨찾기 생방송을 보려면\n치지직 또는 SOOP 로그인이 필요합니다.",
+                    };
                     egui::Frame::new()
                         .fill(BG_SURFACE)
                         .corner_radius(CornerRadius::same(RADIUS_CARD))
@@ -80,7 +93,7 @@ impl StreamViewerApp {
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.label(
-                                egui::RichText::new("팔로우 중인 생방송을 보려면\n네이버 로그인이 필요합니다.")
+                                egui::RichText::new(prompt_msg)
                                     .font(font(FONT_BODY))
                                     .color(TEXT_SECONDARY),
                             );
@@ -88,13 +101,15 @@ impl StreamViewerApp {
                             if pill_button_sized(
                                 ui,
                                 ui.make_persistent_id("sidebar_login_cta"),
-                                if self.login_in_progress {
+                                if login_busy {
                                     "로그인 중..."
+                                } else if login_plat == PlatformKind::Soop {
+                                    "SOOP 로그인"
                                 } else {
                                     "네이버 로그인"
                                 },
                                 false,
-                                !self.login_in_progress,
+                                !login_busy,
                                 PillStyle::Accent,
                                 32.0,
                                 14.0,
@@ -102,7 +117,7 @@ impl StreamViewerApp {
                             )
                             .clicked()
                             {
-                                self.start_login(ctx);
+                                self.start_login_for(login_plat, ctx);
                             }
                         });
                     return;
@@ -217,7 +232,8 @@ impl StreamViewerApp {
                 }
 
                 let filter_lower = self.sidebar_filter.trim().to_lowercase();
-                let mut clicked_channel: Option<String> = None;
+                let mut clicked_stream: Option<(PlatformKind, String)> = None;
+                let show_plat_tag = self.active_platform == PlatformKind::All;
 
                 egui::ScrollArea::vertical()
                     .id_salt("sidebar_list_scroll")
@@ -245,13 +261,13 @@ impl StreamViewerApp {
                             let is_active = self
                                 .current_stream
                                 .as_ref()
-                                .is_some_and(|s| &s.channel_id == ch_id);
+                                .is_some_and(|s| s.platform == live.platform && &s.channel_id == ch_id);
                             let viewers = live.concurrent_user_count.unwrap_or(0);
                             let adult = live.adult == Some(true);
 
                             let row_w = ui.available_width();
                             let row_h = 52.0;
-                            let row_id = ui.make_persistent_id(("sb_row", ch_id));
+                            let row_id = ui.make_persistent_id(("sb_row", live.platform, ch_id));
                             let (row_rect, resp) =
                                 ui.allocate_exact_size(Vec2::new(row_w, row_h), Sense::click());
                             let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
@@ -288,7 +304,6 @@ impl StreamViewerApp {
                                 ch.channel_image_url.as_deref(),
                                 ch_name,
                                 &mut self.thumbs,
-                                &self.client,
                                 ctx,
                                 if is_active {
                                     Some(Stroke::new(1.5, ACCENT))
@@ -322,6 +337,11 @@ impl StreamViewerApp {
                             // Center: 1-line nickname (13px) + 2-line category/title (12px)
                             let text_x = av_rect.right() + SPACE_2 + 2.0;
                             let name_avail = (row_rect.right() - right_block_w - text_x - 4.0).max(30.0);
+                            let plat_tag_w = if show_plat_tag {
+                                measure_badge_width(ui, live.platform.label(), bold_font(FONT_META), 4.0) + 4.0
+                            } else {
+                                0.0
+                            };
                             let adult_w = if adult {
                                 measure_badge_width(ui, "19", bold_font(FONT_META), 4.0) + 4.0
                             } else {
@@ -337,7 +357,7 @@ impl StreamViewerApp {
                                 },
                             );
                             name_job.wrap = TextWrapping {
-                                max_width: (name_avail - adult_w).max(20.0),
+                                max_width: (name_avail - adult_w - plat_tag_w).max(20.0),
                                 max_rows: 1,
                                 overflow_character: Some('…'),
                                 ..Default::default()
@@ -346,13 +366,29 @@ impl StreamViewerApp {
                             let name_pos = Pos2::new(text_x, row_rect.top() + 8.0);
                             ui.painter().galley(name_pos, name_galley.clone(), TEXT_PRIMARY);
 
+                            let mut badge_x = name_pos.x + name_galley.size().x + 4.0;
+                            if show_plat_tag {
+                                let (p_bg, p_fg) = match live.platform {
+                                    PlatformKind::Soop => (with_alpha(SOOP_BLUE, 0.18), SOOP_BLUE),
+                                    _ => (accent_soft(), ACCENT),
+                                };
+                                let br = paint_badge(
+                                    ui.painter(),
+                                    Pos2::new(badge_x, name_pos.y + 1.0),
+                                    live.platform.label(),
+                                    bold_font(FONT_META),
+                                    p_bg,
+                                    p_fg,
+                                    4.0,
+                                    16.0,
+                                    RADIUS_BADGE,
+                                );
+                                badge_x = br.right() + 4.0;
+                            }
                             if adult {
                                 paint_badge(
                                     ui.painter(),
-                                    Pos2::new(
-                                        name_pos.x + name_galley.size().x + 4.0,
-                                        name_pos.y + 1.0,
-                                    ),
+                                    Pos2::new(badge_x, name_pos.y + 1.0),
                                     "19",
                                     bold_font(FONT_META),
                                     with_alpha(LIVE_RED, 0.18),
@@ -387,7 +423,13 @@ impl StreamViewerApp {
                             );
 
                             if resp.clicked() {
-                                clicked_channel = Some(ch_id.clone());
+                                let target = live
+                                    .stream_id
+                                    .as_ref()
+                                    .filter(|_| live.platform == PlatformKind::Soop)
+                                    .map(|bno| format!("https://play.sooplive.co.kr/{ch_id}/{bno}"))
+                                    .unwrap_or_else(|| ch_id.clone());
+                                clicked_stream = Some((live.platform, target));
                             }
                             let _ = measure_text;
                             ui.add_space(2.0);
@@ -409,8 +451,8 @@ impl StreamViewerApp {
                         }
                     });
 
-                if let Some(ch_id) = clicked_channel {
-                    self.play_channel(ch_id, ctx);
+                if let Some((plat, target)) = clicked_stream {
+                    self.play_channel(plat, target, ctx);
                 }
             });
 

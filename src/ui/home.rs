@@ -1,5 +1,7 @@
 use eframe::egui::{self, Align, Layout, Margin, Vec2};
 
+use crate::platforms::PlatformKind;
+
 use super::theme::{
     BG_APP, FONT_BODY, FONT_PAGE_TITLE, FONT_SECTION_TITLE, SPACE_2, SPACE_3, SPACE_4, TEXT_MUTED,
     TEXT_PRIMARY, bold_font, font,
@@ -73,7 +75,7 @@ impl StreamViewerApp {
                                 next_mode = Some(FeedMode::Popular);
                             }
 
-                            if self.is_logged_in()
+                            if self.is_logged_in_for(self.active_platform)
                                 && pill_button(
                                     ui,
                                     ui.make_persistent_id("cat_following"),
@@ -90,11 +92,12 @@ impl StreamViewerApp {
                             for cat in &self.categories {
                                 let selected = matches!(
                                     &self.feed_mode,
-                                    FeedMode::Category(c) if c.category_id == cat.category_id
+                                    FeedMode::Category(c)
+                                        if c.platform == cat.platform && c.category_id == cat.category_id
                                 );
                                 if pill_button(
                                     ui,
-                                    ui.make_persistent_id(("cat_chip", &cat.category_id)),
+                                    ui.make_persistent_id(("cat_chip", cat.platform, &cat.category_id)),
                                     &cat.category_value,
                                     selected,
                                     true,
@@ -181,12 +184,13 @@ impl StreamViewerApp {
                                                     ui,
                                                     ch,
                                                     &mut self.thumbs,
-                                                    &self.client,
                                                     ctx,
                                                 )
                                             {
-                                                action =
-                                                    Some(CardAction::OpenChannel(ch_id.clone()));
+                                                action = Some(CardAction::OpenChannel(
+                                                    ch.platform,
+                                                    ch_id.clone(),
+                                                ));
                                             }
                                         }
                                     });
@@ -212,10 +216,11 @@ impl StreamViewerApp {
                             return;
                         }
 
-                        let current_channel_id = self
+                        let current_target = self
                             .current_stream
                             .as_ref()
-                            .map(|s| s.channel_id.clone());
+                            .map(|s| (s.platform, s.channel_id.as_str()));
+                        let show_platform_badge = self.active_platform == PlatformKind::All;
 
                         for chunk in self.home_lives.chunks(cols) {
                             ui.horizontal_top(|ui| {
@@ -226,9 +231,9 @@ impl StreamViewerApp {
                                         live,
                                         card_w,
                                         thumb_h,
-                                        current_channel_id.as_deref(),
+                                        current_target,
+                                        show_platform_badge,
                                         &mut self.thumbs,
-                                        &self.client,
                                         ctx,
                                     ) {
                                         action = Some(act);
@@ -240,8 +245,10 @@ impl StreamViewerApp {
                     });
 
                 match action {
-                    Some(CardAction::Play(ch_id)) => self.play_channel(ch_id, ctx),
-                    Some(CardAction::OpenChannel(ch_id)) => self.open_channel_page(ch_id, ctx),
+                    Some(CardAction::Play(plat, target)) => self.play_channel(plat, target, ctx),
+                    Some(CardAction::OpenChannel(plat, ch_id)) => {
+                        self.open_channel_page(plat, ch_id, ctx)
+                    }
                     None => {}
                 }
             });

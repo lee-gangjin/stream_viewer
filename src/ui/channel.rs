@@ -3,10 +3,12 @@ use eframe::egui::{
     StrokeKind, Vec2,
 };
 
+use crate::platforms::PlatformKind;
+
 use super::theme::{
     ACCENT, BG_APP, BG_HOVER, BG_PANEL, BG_SURFACE, FONT_BODY, FONT_META, FONT_PAGE_TITLE,
-    FONT_SECTION_TITLE, LIVE_RED, RADIUS_BADGE, RADIUS_CARD, RADIUS_CARD_LG, SPACE_2, SPACE_3,
-    SPACE_4, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, accent_soft, bold_font, font,
+    FONT_SECTION_TITLE, LIVE_RED, RADIUS_BADGE, RADIUS_CARD, RADIUS_CARD_LG, SOOP_BLUE, SPACE_2,
+    SPACE_3, SPACE_4, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, accent_soft, bold_font, font,
     format_viewers, lerp_color, with_alpha,
 };
 use super::widgets::{
@@ -45,6 +47,7 @@ impl StreamViewerApp {
                     if let Some(page) = &self.channel_page
                         && let Some(ch_id) = page.detail.channel_id.clone()
                     {
+                        let ch_plat = page.detail.platform;
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if icon_button(
                                 ui,
@@ -57,7 +60,7 @@ impl StreamViewerApp {
                             .on_hover_text("채널 새로고침")
                             .clicked()
                             {
-                                self.open_channel_page(ch_id, ctx);
+                                self.open_channel_page(ch_plat, ch_id, ctx);
                             }
                         });
                     }
@@ -66,22 +69,22 @@ impl StreamViewerApp {
                 ui.add_space(SPACE_3);
 
                 if let Some(err) = self.channel_error.clone() {
-                    let retry_ch = self
+                    let retry_target = self
                         .channel_page
                         .as_ref()
-                        .and_then(|p| p.detail.channel_id.clone());
+                        .and_then(|p| p.detail.channel_id.clone().map(|id| (p.detail.platform, id)));
                     let (retry, dismiss) = error_banner(
                         ui,
                         "channel_err",
                         &err,
-                        retry_ch.as_ref().map(|_| "다시 시도"),
+                        retry_target.as_ref().map(|_| "다시 시도"),
                         true,
                     );
                     if dismiss {
                         self.channel_error = None;
                     }
-                    if retry && let Some(cid) = retry_ch {
-                        self.open_channel_page(cid, ctx);
+                    if retry && let Some((plat, cid)) = retry_target {
+                        self.open_channel_page(plat, cid, ctx);
                     }
                     ui.add_space(SPACE_3);
                 }
@@ -137,6 +140,7 @@ impl StreamViewerApp {
                 };
 
                 let detail = &page.detail;
+                let ch_plat = detail.platform;
                 let ch_id = detail.channel_id.clone().unwrap_or_default();
                 let ch_name = detail.channel_name.as_deref().unwrap_or("Unknown");
                 let desc = detail.channel_description.as_deref().unwrap_or("");
@@ -148,9 +152,9 @@ impl StreamViewerApp {
                     .and_then(|p| p.following.as_ref())
                     .and_then(|f| f.following);
 
-                let mut play_ch: Option<String> = None;
-                let mut follow_req: Option<(String, bool)> = None;
-                let mut trigger_login = false;
+                let mut play_ch: Option<(PlatformKind, String)> = None;
+                let mut follow_req: Option<(PlatformKind, String, bool)> = None;
+                let mut trigger_login: Option<PlatformKind> = None;
 
                 egui::ScrollArea::vertical()
                     .id_salt("channel_scroll")
@@ -183,7 +187,6 @@ impl StreamViewerApp {
                                         detail.channel_image_url.as_deref(),
                                         ch_name,
                                         &mut self.thumbs,
-                                        &self.client,
                                         ctx,
                                         if is_open {
                                             Some(Stroke::new(2.0, LIVE_RED))
@@ -199,6 +202,22 @@ impl StreamViewerApp {
                                                 egui::RichText::new(ch_name)
                                                     .font(bold_font(FONT_PAGE_TITLE))
                                                     .color(TEXT_PRIMARY),
+                                            );
+                                            let (p_bg, p_fg) = match ch_plat {
+                                                PlatformKind::Soop => {
+                                                    (with_alpha(SOOP_BLUE, 0.18), SOOP_BLUE)
+                                                }
+                                                _ => (accent_soft(), ACCENT),
+                                            };
+                                            allocate_badge(
+                                                ui,
+                                                ch_plat.label(),
+                                                bold_font(FONT_META),
+                                                p_bg,
+                                                p_fg,
+                                                7.0,
+                                                20.0,
+                                                RADIUS_BADGE,
                                             );
                                             if detail.verified_mark == Some(true) {
                                                 allocate_badge(
@@ -263,10 +282,10 @@ impl StreamViewerApp {
                                             )
                                             .clicked()
                                         {
-                                            play_ch = Some(ch_id.clone());
+                                            play_ch = Some((ch_plat, ch_id.clone()));
                                         }
 
-                                        if self.is_logged_in() {
+                                        if self.is_logged_in_for(ch_plat) {
                                             let following_now = is_following.unwrap_or(false);
                                             let btn_text = if self.follow_busy {
                                                 "처리 중..."
@@ -277,7 +296,7 @@ impl StreamViewerApp {
                                             };
                                             if pill_button_sized(
                                                 ui,
-                                                ui.make_persistent_id(("ch_follow", &ch_id)),
+                                                ui.make_persistent_id(("ch_follow", ch_plat, &ch_id)),
                                                 btn_text,
                                                 following_now,
                                                 !self.follow_busy,
@@ -292,14 +311,14 @@ impl StreamViewerApp {
                                             )
                                             .clicked()
                                             {
-                                                follow_req = Some((ch_id.clone(), !following_now));
+                                                follow_req = Some((ch_plat, ch_id.clone(), !following_now));
                                             }
                                         } else if pill_button_sized(
                                             ui,
                                             ui.make_persistent_id("ch_login_follow"),
                                             "로그인 후 팔로우",
                                             false,
-                                            !self.login_in_progress,
+                                            !self.login_in_progress_for(ch_plat),
                                             PillStyle::Neutral,
                                             34.0,
                                             14.0,
@@ -307,7 +326,7 @@ impl StreamViewerApp {
                                         )
                                         .clicked()
                                         {
-                                            trigger_login = true;
+                                            trigger_login = Some(ch_plat);
                                         }
                                     });
                                 });
@@ -354,8 +373,7 @@ impl StreamViewerApp {
                                 Vec2::new(240.0, 135.0),
                             );
                             if let Some(url) = live.thumbnail_url(480)
-                                && let Some(tex) =
-                                    self.thumbs.get_or_request(&url, &self.client, ctx)
+                                && let Some(tex) = self.thumbs.get_or_request(&url, ctx)
                             {
                                 egui::Image::new(tex)
                                     .fit_to_exact_size(thumb_rect.size())
@@ -420,7 +438,7 @@ impl StreamViewerApp {
                             });
 
                             if resp.clicked() {
-                                play_ch = Some(ch_id.clone());
+                                play_ch = Some((ch_plat, ch_id.clone()));
                             }
                         }
 
@@ -467,7 +485,6 @@ impl StreamViewerApp {
                                             card_w,
                                             thumb_h,
                                             &mut self.thumbs,
-                                            &self.client,
                                             ctx,
                                         ) {
                                             self.channel_notice = Some(
@@ -481,14 +498,14 @@ impl StreamViewerApp {
                         }
                     });
 
-                if trigger_login {
-                    self.start_login(ctx);
+                if let Some(plat) = trigger_login {
+                    self.start_login_for(plat, ctx);
                 }
-                if let Some((cid, target)) = follow_req {
-                    self.toggle_follow(cid, target, ctx);
+                if let Some((plat, cid, target)) = follow_req {
+                    self.toggle_follow(plat, cid, target, ctx);
                 }
-                if let Some(cid) = play_ch {
-                    self.play_channel(cid, ctx);
+                if let Some((plat, cid)) = play_ch {
+                    self.play_channel(plat, cid, ctx);
                 }
             });
     }

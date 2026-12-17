@@ -2,6 +2,8 @@
 
 use serde::Deserialize;
 
+use crate::platforms::PlatformKind;
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApiResponse<T> {
@@ -64,6 +66,8 @@ impl FollowingLiveItem {
     pub fn into_summary(self) -> LiveSummary {
         if let Some(info) = self.live_info {
             LiveSummary {
+                platform: PlatformKind::Chzzk,
+                stream_id: None,
                 live_id: info.live_id.or(self.live_id),
                 live_title: info.live_title.or(self.live_title),
                 live_image_url: info.live_image_url.or(self.live_image_url),
@@ -74,6 +78,8 @@ impl FollowingLiveItem {
             }
         } else {
             LiveSummary {
+                platform: PlatformKind::Chzzk,
+                stream_id: None,
                 live_id: self.live_id,
                 live_title: self.live_title,
                 live_image_url: self.live_image_url,
@@ -89,6 +95,10 @@ impl FollowingLiveItem {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LiveSummary {
+    #[serde(skip)]
+    pub platform: PlatformKind,
+    #[serde(skip)]
+    pub stream_id: Option<String>,
     pub live_id: Option<u64>,
     pub live_title: Option<String>,
     pub live_image_url: Option<String>,
@@ -154,6 +164,8 @@ pub struct CategoriesContent {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CategorySummary {
+    #[serde(skip)]
+    pub platform: PlatformKind,
     pub category_type: String,
     pub category_id: String,
     pub category_value: String,
@@ -173,6 +185,8 @@ pub struct ChannelSummary {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChannelDetail {
+    #[serde(skip)]
+    pub platform: PlatformKind,
     pub channel_id: Option<String>,
     pub channel_name: Option<String>,
     pub channel_image_url: Option<String>,
@@ -272,15 +286,30 @@ pub struct EncodingTrack {
 }
 
 #[derive(Debug, Clone)]
+pub struct SoopChatConnectInfo {
+    pub bj_id: String,
+    pub broad_no: String,
+    pub chat_domain: String,
+    pub chat_port: u16,
+    pub chat_no: String,
+    pub ftk: String,
+}
+
+#[derive(Debug, Clone)]
 pub struct ResolvedStream {
+    pub platform: PlatformKind,
     pub channel_id: String,
     pub channel_name: String,
     pub live_title: String,
     pub category: String,
     pub concurrent_users: u64,
     pub chat_channel_id: Option<String>,
+    pub soop_chat: Option<SoopChatConnectInfo>,
     pub hls_url: String,
     pub llhls_url: Option<String>,
+    pub http_referer: Option<String>,
+    pub http_origin: Option<String>,
+    pub http_cookie: Option<String>,
     pub is_following: Option<bool>,
 }
 

@@ -1,10 +1,10 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::thread::{self, JoinHandle};
+use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use eframe::egui::{self, Color32};
@@ -13,196 +13,50 @@ use serde_json::{Value, json};
 use tungstenite::Message;
 use tungstenite::client::IntoClientRequest;
 
+use crate::platforms::PlatformKind;
+use crate::platforms::chat_types::{
+    ChatCommand, ChatConnectionState, ChatEvent, ChatMessage, ChatMessageKind, ChatSession,
+    default_nickname_color, parse_chat_segments,
+};
+
 use super::api::{CHZZK_USER_AGENT, ChzzkClient};
-use super::models::EmojiItem;
 
-pub const MAX_CHAT_MESSAGES: usize = 450;
+pub fn connect_chzzk_chat(
+    channel_id: String,
+    chat_channel_id: String,
+    user_id_hash: Option<String>,
+    client: Arc<ChzzkClient>,
+    ctx: egui::Context,
+) -> ChatSession {
+    let (cmd_tx, cmd_rx) = mpsc::channel();
+    let (evt_tx, evt_rx) = mpsc::channel();
+    let stop_flag = Arc::new(AtomicBool::new(false));
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ChatConnectionState {
-    Connecting,
-    Connected,
-    Reconnecting(String),
-    Error(String),
-}
+    let ch_id = channel_id.clone();
+    let chat_cid = chat_channel_id.clone();
+    let stop_clone = Arc::clone(&stop_flag);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ChatMessageKind {
-    Normal,
-    Donation { amount: u64 },
-    Subscription,
-    System,
-}
+    let worker = thread::spawn(move || {
+        run_chat_worker(
+            ch_id,
+            chat_cid,
+            user_id_hash,
+            client,
+            ctx,
+            cmd_rx,
+            evt_tx,
+            stop_clone,
+        );
+    });
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ChatSegment {
-    Text(String),
-    Emoji { id: String, url: String },
-}
-
-#[derive(Debug, Clone)]
-pub struct ChatMessage {
-    pub id: u64,
-    pub kind: ChatMessageKind,
-    pub nickname: String,
-    pub nickname_color: Color32,
-    pub user_role: Option<String>,
-    pub badges: Vec<String>,
-    pub segments: Vec<ChatSegment>,
-    pub raw_text: String,
-}
-
-pub enum ChatEvent {
-    Status(ChatConnectionState),
-    History(Vec<ChatMessage>),
-    Message(ChatMessage),
-    PinnedNotice(Option<String>),
-    SendError(String),
-}
-
-enum ChatCommand {
-    SendText {
-        text: String,
-        emojis: HashMap<String, String>,
-    },
-    Shutdown,
-}
-
-pub struct ChatSession {
-    pub channel_id: String,
-    pub state: ChatConnectionState,
-    pub messages: VecDeque<ChatMessage>,
-    pub pinned_notice: Option<String>,
-    pub notice_dismissed: bool,
-    pub send_error: Option<String>,
-    pub emoji_packs: Vec<EmojiItem>,
-    known_emojis: HashMap<String, String>,
-    tx: Sender<ChatCommand>,
-    rx: Receiver<ChatEvent>,
-    stop_flag: Arc<AtomicBool>,
-    worker: Option<JoinHandle<()>>,
-}
-
-impl ChatSession {
-    pub fn connect(
-        channel_id: String,
-        chat_channel_id: String,
-        user_id_hash: Option<String>,
-        client: Arc<ChzzkClient>,
-        ctx: egui::Context,
-    ) -> Self {
-        let (cmd_tx, cmd_rx) = mpsc::channel();
-        let (evt_tx, evt_rx) = mpsc::channel();
-        let stop_flag = Arc::new(AtomicBool::new(false));
-
-        let ch_id = channel_id.clone();
-        let chat_cid = chat_channel_id.clone();
-        let stop_clone = Arc::clone(&stop_flag);
-
-        let worker = thread::spawn(move || {
-            run_chat_worker(
-                ch_id,
-                chat_cid,
-                user_id_hash,
-                client,
-                ctx,
-                cmd_rx,
-                evt_tx,
-                stop_clone,
-            );
-        });
-
-        Self {
-            channel_id,
-            state: ChatConnectionState::Connecting,
-            messages: VecDeque::with_capacity(MAX_CHAT_MESSAGES),
-            pinned_notice: None,
-            notice_dismissed: false,
-            send_error: None,
-            emoji_packs: Vec::new(),
-            known_emojis: HashMap::new(),
-            tx: cmd_tx,
-            rx: evt_rx,
-            stop_flag,
-            worker: Some(worker),
-        }
-    }
-
-    pub fn set_emoji_packs(&mut self, packs: Vec<EmojiItem>) {
-        for item in &packs {
-            self.known_emojis
-                .insert(item.emoji_id.clone(), item.image_url.clone());
-        }
-        self.emoji_packs = packs;
-    }
-
-    pub fn poll(&mut self) -> bool {
-        let mut changed = false;
-        while let Ok(evt) = self.rx.try_recv() {
-            changed = true;
-            match evt {
-                ChatEvent::Status(st) => self.state = st,
-                ChatEvent::History(list) => {
-                    for msg in list {
-                        self.push_message(msg);
-                    }
-                }
-                ChatEvent::Message(msg) => self.push_message(msg),
-                ChatEvent::PinnedNotice(notice) => {
-                    if notice != self.pinned_notice {
-                        self.pinned_notice = notice;
-                        self.notice_dismissed = false;
-                    }
-                }
-                ChatEvent::SendError(err) => {
-                    self.send_error = Some(err);
-                }
-            }
-        }
-        changed
-    }
-
-    fn push_message(&mut self, msg: ChatMessage) {
-        for seg in &msg.segments {
-            if let ChatSegment::Emoji { id, url } = seg {
-                self.known_emojis
-                    .entry(id.clone())
-                    .or_insert_with(|| url.clone());
-            }
-        }
-        if self.messages.len() >= MAX_CHAT_MESSAGES {
-            self.messages.pop_front();
-        }
-        self.messages.push_back(msg);
-    }
-
-    pub fn send_text(&mut self, text: &str) {
-        let trimmed = text.trim();
-        if trimmed.is_empty() {
-            return;
-        }
-        self.send_error = None;
-        let mut used_emojis = HashMap::new();
-        for seg in parse_chat_segments(trimmed, &self.known_emojis) {
-            if let ChatSegment::Emoji { id, url } = seg {
-                used_emojis.insert(id, url);
-            }
-        }
-        let _ = self.tx.send(ChatCommand::SendText {
-            text: trimmed.to_string(),
-            emojis: used_emojis,
-        });
-    }
-}
-
-impl Drop for ChatSession {
-    fn drop(&mut self) {
-        self.stop_flag.store(true, Ordering::Release);
-        let _ = self.tx.send(ChatCommand::Shutdown);
-        if let Some(handle) = self.worker.take() {
-            let _ = handle.join();
-        }
-    }
+    ChatSession::from_parts(
+        PlatformKind::Chzzk,
+        channel_id,
+        cmd_tx,
+        evt_rx,
+        stop_flag,
+        worker,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -273,7 +127,7 @@ fn run_chat_worker(
         }
 
         match connect_res {
-            Ok(true) => break, // clean shutdown
+            Ok(true) => break,
             Ok(false) => {
                 attempt = 0;
             }
@@ -507,10 +361,7 @@ fn connect_and_loop(
             Ok(_) => {}
             Err(tungstenite::Error::Io(ref io_err))
                 if io_err.kind() == ErrorKind::WouldBlock
-                    || io_err.kind() == ErrorKind::TimedOut =>
-            {
-                // Normal poll interval timeout
-            }
+                    || io_err.kind() == ErrorKind::TimedOut => {}
             Err(e) => return Err(format!("수신 오류: {e}")),
         }
     }
@@ -614,7 +465,6 @@ fn parse_single_message(
         .and_then(|v| v.as_i64())
         .unwrap_or(1);
 
-    // Filter hidden/blinded status messages if empty
     let msg_status = item
         .get("msgStatusType")
         .or_else(|| item.get("messageStatusType"))
@@ -725,45 +575,7 @@ fn parse_single_message(
         badges,
         segments,
         raw_text,
-        })
-}
-
-/// Split chat text into plain text spans and `{:emoji_id:}` inline emoji segments.
-pub fn parse_chat_segments(text: &str, emojis: &HashMap<String, String>) -> Vec<ChatSegment> {
-    let mut segments = Vec::new();
-    let mut plain_start = 0usize;
-    let mut cursor = 0usize;
-
-    while let Some(rel_start) = text[cursor..].find("{:") {
-        let start = cursor + rel_start;
-        let after_prefix = start + 2;
-        if let Some(rel_end) = text[after_prefix..].find(":}") {
-            let end = after_prefix + rel_end;
-            let emoji_id = &text[after_prefix..end];
-            if !emoji_id.is_empty()
-                && !emoji_id.contains(char::is_whitespace)
-                && let Some(url) = emojis.get(emoji_id)
-                && !url.is_empty()
-            {
-                if start > plain_start {
-                    segments.push(ChatSegment::Text(text[plain_start..start].to_string()));
-                }
-                segments.push(ChatSegment::Emoji {
-                    id: emoji_id.to_string(),
-                    url: url.clone(),
-                });
-                plain_start = end + 2;
-                cursor = plain_start;
-                continue;
-            }
-        }
-        cursor = after_prefix;
-    }
-
-    if plain_start < text.len() {
-        segments.push(ChatSegment::Text(text[plain_start..].to_string()));
-    }
-    segments
+    })
 }
 
 fn parse_hex_color(hex: &str) -> Option<Color32> {
@@ -774,7 +586,6 @@ fn parse_hex_color(hex: &str) -> Option<Color32> {
     let r = u8::from_str_radix(&s[0..2], 16).ok()?;
     let g = u8::from_str_radix(&s[2..4], 16).ok()?;
     let b = u8::from_str_radix(&s[4..6], 16).ok()?;
-    // Lift very dark custom colors slightly so they remain readable on #12151B
     let lum = 0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32;
     if lum < 75.0 {
         Some(Color32::from_rgb(
@@ -787,26 +598,11 @@ fn parse_hex_color(hex: &str) -> Option<Color32> {
     }
 }
 
-fn default_nickname_color(nick: &str) -> Color32 {
-    const PALETTE: [Color32; 8] = [
-        Color32::from_rgb(112, 224, 192),
-        Color32::from_rgb(138, 180, 248),
-        Color32::from_rgb(246, 173, 123),
-        Color32::from_rgb(214, 158, 255),
-        Color32::from_rgb(252, 165, 165),
-        Color32::from_rgb(163, 230, 145),
-        Color32::from_rgb(250, 204, 128),
-        Color32::from_rgb(125, 211, 252),
-    ];
-    let hash = nick
-        .bytes()
-        .fold(0usize, |acc, b| acc.wrapping_mul(31).wrapping_add(b as usize));
-    PALETTE[hash % PALETTE.len()]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platforms::chat_types::{ChatSegment, MAX_CHAT_MESSAGES};
+    use std::collections::VecDeque;
 
     #[test]
     fn parses_inline_emoji_segments() {

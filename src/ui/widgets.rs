@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, CursorIcon, FontId, Id, Pos2, Rect, Response, Sense,
     Shape, Stroke, StrokeKind, Vec2,
@@ -8,19 +6,19 @@ use eframe::egui::{
 };
 
 use crate::image_cache::ThumbnailCache;
-use crate::platforms::chzzk::api::ChzzkClient;
+use crate::platforms::PlatformKind;
 use crate::platforms::chzzk::models::{ChannelDetail, LiveSummary, VideoSummary};
 
 use super::theme::{
     ACCENT, BG_APP, BG_HOVER, BG_PANEL, BG_SURFACE, DANGER, FONT_BODY, FONT_CARD_TITLE, FONT_META,
-    LIVE_RED, RADIUS_BADGE, RADIUS_CARD, RADIUS_CONTROL, SPACE_1, SPACE_2, SPACE_3, TEXT_MUTED,
-    TEXT_PRIMARY, TEXT_SECONDARY, accent_soft, bg_overlay, bold_font, border_hairline,
+    LIVE_RED, RADIUS_BADGE, RADIUS_CARD, RADIUS_CONTROL, SOOP_BLUE, SPACE_1, SPACE_2, SPACE_3,
+    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, accent_soft, bg_overlay, bold_font, border_hairline,
     danger_soft, font, format_duration, format_viewers, lerp_color, scrim_color, with_alpha,
 };
 
 pub enum CardAction {
-    Play(String),
-    OpenChannel(String),
+    Play(PlatformKind, String),
+    OpenChannel(PlatformKind, String),
 }
 
 // ============================================================================
@@ -242,14 +240,13 @@ pub fn paint_circular_avatar(
     url: Option<&str>,
     fallback_name: &str,
     thumbs: &mut ThumbnailCache,
-    client: &Arc<ChzzkClient>,
     ctx: &egui::Context,
     ring_stroke: Option<Stroke>,
 ) {
     let radius = (rect.height() * 0.5).round().clamp(1.0, 255.0) as u8;
     if let Some(u) = url
         && !u.is_empty()
-        && let Some(tex) = thumbs.get_or_request(u, client, ctx)
+        && let Some(tex) = thumbs.get_or_request(u, ctx)
     {
         egui::Image::new(tex)
             .fit_to_exact_size(rect.size())
@@ -714,6 +711,54 @@ pub fn paint_icon_fullscreen(
     }
 }
 
+pub fn paint_icon_pin(painter: &egui::Painter, c: Pos2, pinned: bool, color: Color32) {
+    if pinned {
+        // Upright filled pushpin
+        painter.rect_filled(
+            Rect::from_center_size(Pos2::new(c.x, c.y - 4.8), Vec2::new(8.0, 3.0)),
+            CornerRadius::same(1),
+            color,
+        );
+        painter.add(Shape::convex_polygon(
+            vec![
+                Pos2::new(c.x - 3.2, c.y - 3.3),
+                Pos2::new(c.x + 3.2, c.y - 3.3),
+                Pos2::new(c.x + 4.8, c.y + 2.0),
+                Pos2::new(c.x - 4.8, c.y + 2.0),
+            ],
+            color,
+            Stroke::NONE,
+        ));
+        painter.line_segment(
+            [Pos2::new(c.x, c.y + 2.0), Pos2::new(c.x, c.y + 7.2)],
+            Stroke::new(1.8, color),
+        );
+    } else {
+        // Tilted outlined pushpin
+        let s = Stroke::new(1.5, color);
+        painter.line_segment(
+            [Pos2::new(c.x - 1.0, c.y - 6.5), Pos2::new(c.x + 6.5, c.y + 1.0)],
+            s,
+        );
+        painter.line_segment(
+            [Pos2::new(c.x + 0.2, c.y - 5.3), Pos2::new(c.x - 3.2, c.y - 1.8)],
+            s,
+        );
+        painter.line_segment(
+            [Pos2::new(c.x + 5.3, c.y - 0.2), Pos2::new(c.x + 1.8, c.y + 3.2)],
+            s,
+        );
+        painter.line_segment(
+            [Pos2::new(c.x - 4.6, c.y - 0.4), Pos2::new(c.x + 0.4, c.y + 4.6)],
+            s,
+        );
+        painter.line_segment(
+            [Pos2::new(c.x - 2.1, c.y + 2.1), Pos2::new(c.x - 6.2, c.y + 6.2)],
+            Stroke::new(1.7, color),
+        );
+    }
+}
+
 // ============================================================================
 // Banners & Skeletons
 // ============================================================================
@@ -857,7 +902,6 @@ pub fn render_channel_chip(
     ui: &mut egui::Ui,
     ch: &ChannelDetail,
     thumbs: &mut ThumbnailCache,
-    client: &Arc<ChzzkClient>,
     ctx: &egui::Context,
 ) -> bool {
     let ch_id = ch.channel_id.as_deref().unwrap_or("");
@@ -897,7 +941,6 @@ pub fn render_channel_chip(
         ch.channel_image_url.as_deref(),
         ch_name,
         thumbs,
-        client,
         ctx,
         None,
     );
@@ -953,9 +996,9 @@ pub fn render_live_card(
     live: &LiveSummary,
     card_w: f32,
     thumb_h: f32,
-    current_channel_id: Option<&str>,
+    current_target: Option<(PlatformKind, &str)>,
+    show_platform_badge: bool,
     thumbs: &mut ThumbnailCache,
-    client: &Arc<ChzzkClient>,
     ctx: &egui::Context,
 ) -> Option<CardAction> {
     let ch = live.channel.as_ref()?;
@@ -965,16 +1008,16 @@ pub fn render_live_card(
     let cat = live.live_category_value.as_deref().unwrap_or("");
     let viewers = live.concurrent_user_count.unwrap_or(0);
     let adult = live.adult == Some(true);
-    let is_active = current_channel_id == Some(ch_id.as_str());
+    let is_active = current_target == Some((live.platform, ch_id.as_str()));
 
     // Fixed consistent card height: 16:9 thumb + 10px gap + 74px fixed meta block
     let meta_h = 74.0;
     let total_h = thumb_h + 10.0 + meta_h;
-    let card_id = ui.make_persistent_id(("live_card", ch_id));
+    let card_id = ui.make_persistent_id(("live_card", live.platform, ch_id));
     let mut channel_clicked = false;
     let mut card_clicked = false;
 
-    ui.push_id(ch_id, |ui| {
+    ui.push_id((live.platform, ch_id.as_str()), |ui| {
         let (card_rect, _) = ui.allocate_exact_size(Vec2::new(card_w, total_h), Sense::hover());
         let thumb_rect = Rect::from_min_size(card_rect.min, Vec2::new(card_w, thumb_h));
 
@@ -986,7 +1029,7 @@ pub fn render_live_card(
         let hover_t = ctx.animate_bool(card_id.with("hov"), hovered_card);
 
         if let Some(thumb_url) = live.thumbnail_url(480)
-            && let Some(tex) = thumbs.get_or_request(&thumb_url, client, ctx)
+            && let Some(tex) = thumbs.get_or_request(&thumb_url, ctx)
         {
             egui::Image::new(tex)
                 .fit_to_exact_size(thumb_rect.size())
@@ -1058,6 +1101,24 @@ pub fn render_live_card(
             RADIUS_BADGE,
         );
 
+        if show_platform_badge {
+            let plat_fg = match live.platform {
+                PlatformKind::Soop => SOOP_BLUE,
+                _ => ACCENT,
+            };
+            paint_badge_right_aligned(
+                ui.painter(),
+                Pos2::new(thumb_rect.right() - SPACE_2, thumb_rect.bottom() - 28.0),
+                live.platform.label(),
+                bold_font(FONT_META),
+                bg_overlay(),
+                plat_fg,
+                6.0,
+                20.0,
+                RADIUS_BADGE,
+            );
+        }
+
         if thumb_resp.clicked() {
             card_clicked = true;
         }
@@ -1079,7 +1140,6 @@ pub fn render_live_card(
             ch.channel_image_url.as_deref(),
             ch_name,
             thumbs,
-            client,
             ctx,
             av_ring,
         );
@@ -1165,9 +1225,15 @@ pub fn render_live_card(
     });
 
     if channel_clicked {
-        Some(CardAction::OpenChannel(ch_id.clone()))
+        Some(CardAction::OpenChannel(live.platform, ch_id.clone()))
     } else if card_clicked {
-        Some(CardAction::Play(ch_id.clone()))
+        let target = live
+            .stream_id
+            .as_ref()
+            .filter(|_| live.platform == PlatformKind::Soop)
+            .map(|bno| format!("https://play.sooplive.co.kr/{ch_id}/{bno}"))
+            .unwrap_or_else(|| ch_id.clone());
+        Some(CardAction::Play(live.platform, target))
     } else {
         None
     }
@@ -1179,7 +1245,6 @@ pub fn render_vod_card(
     card_w: f32,
     thumb_h: f32,
     thumbs: &mut ThumbnailCache,
-    client: &Arc<ChzzkClient>,
     ctx: &egui::Context,
 ) -> bool {
     let title = vid.video_title.as_deref().unwrap_or("제목 없음");
@@ -1202,7 +1267,7 @@ pub fn render_vod_card(
     let thumb_rect = Rect::from_min_size(card_rect.min, Vec2::new(card_w, thumb_h));
     if let Some(url) = vid.thumbnail_image_url.as_deref()
         && !url.is_empty()
-        && let Some(tex) = thumbs.get_or_request(url, client, ctx)
+        && let Some(tex) = thumbs.get_or_request(url, ctx)
     {
         egui::Image::new(tex)
             .fit_to_exact_size(thumb_rect.size())

@@ -1,14 +1,16 @@
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::Arc;
+use std::io::Read;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
+use std::time::Duration;
 
 use eframe::egui::{self, ColorImage, TextureHandle, TextureOptions};
+use ureq::tls::{TlsConfig, TlsProvider};
 
-use crate::platforms::chzzk::api::ChzzkClient;
+use crate::platforms::chzzk::api::CHZZK_USER_AGENT;
 
-const MAX_CACHED_TEXTURES: usize = 72;
-const MAX_IN_FLIGHT: usize = 4;
+const MAX_CACHED_TEXTURES: usize = 96;
+const MAX_IN_FLIGHT: usize = 6;
 const MAX_IMAGE_DIM: u32 = 480;
 
 struct LoadedThumb {
@@ -16,8 +18,9 @@ struct LoadedThumb {
     image: Option<ColorImage>,
 }
 
-/// Strict-capacity FIFO/LRU thumbnail texture cache (~11 MB max VRAM/RAM).
+/// Strict-capacity FIFO thumbnail texture cache shared across CHZZK & SOOP.
 pub struct ThumbnailCache {
+    agent: ureq::Agent,
     textures: HashMap<String, TextureHandle>,
     order: VecDeque<String>,
     in_flight: HashSet<String>,
@@ -29,7 +32,16 @@ pub struct ThumbnailCache {
 impl ThumbnailCache {
     pub fn new() -> Self {
         let (tx, rx) = mpsc::channel();
+        let config = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(8)))
+            .tls_config(
+                TlsConfig::builder()
+                    .provider(TlsProvider::NativeTls)
+                    .build(),
+            )
+            .build();
         Self {
+            agent: config.into(),
             textures: HashMap::new(),
             order: VecDeque::new(),
             in_flight: HashSet::new(),
@@ -64,12 +76,7 @@ impl ThumbnailCache {
         }
     }
 
-    pub fn get_or_request(
-        &mut self,
-        url: &str,
-        client: &Arc<ChzzkClient>,
-        ctx: &egui::Context,
-    ) -> Option<&TextureHandle> {
+    pub fn get_or_request(&mut self, url: &str, ctx: &egui::Context) -> Option<&TextureHandle> {
         if self.textures.contains_key(url) {
             return self.textures.get(url);
         }
@@ -82,13 +89,31 @@ impl ThumbnailCache {
 
         self.in_flight.insert(url.to_string());
         let url_owned = url.to_string();
-        let client = Arc::clone(client);
+        let agent = self.agent.clone();
         let tx = self.tx.clone();
         let ctx = ctx.clone();
 
         thread::spawn(move || {
             let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let bytes = client.fetch_image_bytes(&url_owned).ok()?;
+                let referer = if url_owned.contains("sooplive") || url_owned.contains("afreeca") {
+                    "https://www.sooplive.co.kr/"
+                } else {
+                    "https://chzzk.naver.com/"
+                };
+                let mut resp = agent
+                    .get(&url_owned)
+                    .header("User-Agent", CHZZK_USER_AGENT)
+                    .header("Referer", referer)
+                    .call()
+                    .ok()?;
+
+                let mut bytes = Vec::with_capacity(32 * 1024);
+                resp.body_mut()
+                    .as_reader()
+                    .take(2 * 1024 * 1024)
+                    .read_to_end(&mut bytes)
+                    .ok()?;
+
                 let mut dyn_img = image::load_from_memory(&bytes).ok()?;
                 if dyn_img.width() > MAX_IMAGE_DIM || dyn_img.height() > MAX_IMAGE_DIM {
                     dyn_img = dyn_img.thumbnail(MAX_IMAGE_DIM, MAX_IMAGE_DIM);

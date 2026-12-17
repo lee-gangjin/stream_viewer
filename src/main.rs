@@ -14,6 +14,12 @@ fn main() -> eframe::Result<()> {
         }
         return Ok(());
     }
+    if std::env::args().any(|arg| arg == "--login-soop") {
+        if platforms::soop::auth::run_login_webview().is_err() {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
 
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()

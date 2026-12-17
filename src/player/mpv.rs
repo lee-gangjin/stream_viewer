@@ -713,7 +713,30 @@ impl MpvPlayer {
         self.state.lock().clone()
     }
 
+    #[allow(dead_code)]
     pub fn load_url(&self, url: &str) -> Result<()> {
+        self.load_url_with_headers(url, Some("https://chzzk.naver.com/"), None, None)
+    }
+
+    pub fn load_url_with_headers(
+        &self,
+        url: &str,
+        referer: Option<&str>,
+        origin: Option<&str>,
+        cookie: Option<&str>,
+    ) -> Result<()> {
+        let mut fields: Vec<String> = Vec::new();
+        if let Some(r) = referer.filter(|s| !s.is_empty()) {
+            fields.push(format!("Referer: {r}"));
+        }
+        if let Some(o) = origin.filter(|s| !s.is_empty()) {
+            fields.push(format!("Origin: {o}"));
+        }
+        if let Some(c) = cookie.filter(|s| !s.is_empty()) {
+            fields.push(format!("Cookie: {c}"));
+        }
+        self.set_property_str("http-header-fields", &fields.join(","));
+
         self.set_property_str("pause", "no");
         self.set_property_str("speed", "1.0");
         let cmd = CString::new("loadfile")?;

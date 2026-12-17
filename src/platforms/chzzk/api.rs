@@ -301,6 +301,7 @@ impl ChzzkClient {
     }
 
     /// Download raw image bytes (capped at 2 MiB to prevent memory spikes).
+    #[allow(dead_code)]
     pub fn fetch_image_bytes(&self, url: &str) -> Result<Vec<u8>> {
         let mut resp = self
             .apply_common_headers(self.agent.get(url))
@@ -371,14 +372,19 @@ impl ChzzkClient {
         let is_following = self.fetch_channel_following(&channel_id);
 
         Ok(ResolvedStream {
+            platform: PlatformKind::Chzzk,
             channel_id,
             channel_name,
             live_title: detail.live_title.unwrap_or_else(|| "제목 없음".into()),
             category: detail.live_category_value.unwrap_or_default(),
             concurrent_users: detail.concurrent_user_count.unwrap_or(0),
             chat_channel_id: detail.chat_channel_id,
+            soop_chat: None,
             hls_url: primary_hls,
             llhls_url,
+            http_referer: Some("https://chzzk.naver.com/".to_string()),
+            http_origin: Some("https://chzzk.naver.com".to_string()),
+            http_cookie: None,
             is_following,
         })
     }

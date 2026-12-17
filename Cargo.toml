@@ -1,8 +1,8 @@
 [package]
-name = "chzzk_viewer"
+name = "stream_viewer"
 version = "0.1.0"
 edition = "2024"
-description = "Lightweight native Rust desktop viewer for Naver CHZZK"
+description = "Lightweight native Rust desktop stream viewer for CHZZK and SOOP"
 
 [dependencies]
 anyhow = "1"

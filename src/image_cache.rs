@@ -5,7 +5,7 @@ use std::thread;
 
 use eframe::egui::{self, ColorImage, TextureHandle, TextureOptions};
 
-use crate::chzzk::api::ChzzkClient;
+use crate::platforms::chzzk::api::ChzzkClient;
 
 const MAX_CACHED_TEXTURES: usize = 72;
 const MAX_IN_FLIGHT: usize = 4;

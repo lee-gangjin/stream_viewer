@@ -8,13 +8,14 @@ use eframe::egui::{
 };
 use eframe::egui_glow;
 
-use crate::chzzk::api::{ChzzkClient, looks_like_channel_target};
-use crate::chzzk::auth;
-use crate::chzzk::models::{
+use crate::image_cache::ThumbnailCache;
+use crate::platforms::PlatformKind;
+use crate::platforms::chzzk::api::{ChzzkClient, looks_like_channel_target};
+use crate::platforms::chzzk::auth;
+use crate::platforms::chzzk::models::{
     CategorySummary, ChannelDetail, ChannelPageData, LiveSummary, ResolvedStream, UserStatus,
     VideoSummary,
 };
-use crate::image_cache::ThumbnailCache;
 use crate::player::mpv::MpvPlayer;
 
 const ACCENT: Color32 = Color32::from_rgb(0, 255, 163);
@@ -61,7 +62,8 @@ enum BgMessage {
     FollowToggled(String, Result<bool, String>),
 }
 
-pub struct ChzzkViewerApp {
+pub struct StreamViewerApp {
+    active_platform: PlatformKind,
     client: Arc<ChzzkClient>,
     player: Option<MpvPlayer>,
     player_init_error: Option<String>,
@@ -106,7 +108,7 @@ pub struct ChzzkViewerApp {
     bg_rx: Receiver<BgMessage>,
 }
 
-impl ChzzkViewerApp {
+impl StreamViewerApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         install_korean_font(&cc.egui_ctx);
         configure_style(&cc.egui_ctx);
@@ -127,6 +129,7 @@ impl ChzzkViewerApp {
         };
 
         let mut app = Self {
+            active_platform: PlatformKind::Chzzk,
             client,
             player,
             player_init_error,
@@ -514,10 +517,12 @@ impl ChzzkViewerApp {
                                     }
                                 }
                                 page.detail.personal_data = Some(
-                                    crate::chzzk::models::ChannelPersonalData {
-                                        following: Some(crate::chzzk::models::FollowingState {
-                                            following: Some(now_following),
-                                        }),
+                                    crate::platforms::chzzk::models::ChannelPersonalData {
+                                        following: Some(
+                                            crate::platforms::chzzk::models::FollowingState {
+                                                following: Some(now_following),
+                                            },
+                                        ),
                                     },
                                 );
                             }
@@ -572,7 +577,7 @@ impl ChzzkViewerApp {
                     if ui
                         .add(
                             egui::Button::new(
-                                RichText::new("CHZZK").strong().size(18.0).color(ACCENT),
+                                RichText::new("STREAM").strong().size(17.0).color(ACCENT),
                             )
                             .frame(false),
                         )
@@ -582,7 +587,25 @@ impl ChzzkViewerApp {
                         self.view = MainView::Home;
                     }
 
-                    ui.add_space(6.0);
+                    if ui
+                        .selectable_label(
+                            self.active_platform == PlatformKind::Chzzk,
+                            PlatformKind::Chzzk.label(),
+                        )
+                        .clicked()
+                    {
+                        self.active_platform = PlatformKind::Chzzk;
+                    }
+                    ui.add_enabled(
+                        false,
+                        egui::Button::selectable(
+                            self.active_platform == PlatformKind::Soop,
+                            PlatformKind::Soop.label(),
+                        ),
+                    )
+                    .on_disabled_hover_text("SOOP 모듈 구현 예정");
+
+                    ui.add_space(4.0);
 
                     if ui
                         .selectable_label(self.view == MainView::Home, "홈")
@@ -1737,7 +1760,7 @@ impl ChzzkViewerApp {
     }
 }
 
-impl eframe::App for ChzzkViewerApp {
+impl eframe::App for StreamViewerApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.poll_background(&ctx);

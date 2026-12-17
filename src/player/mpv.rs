@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 
-use crate::chzzk::api::CHZZK_USER_AGENT;
+use crate::platforms::chzzk::api::CHZZK_USER_AGENT;
 
 type mpv_handle = c_void;
 type mpv_render_context = c_void;

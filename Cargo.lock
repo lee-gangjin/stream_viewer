@@ -546,23 +546,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "chzzk_viewer"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "eframe",
- "image",
- "keyring",
- "libloading 0.9.1",
- "parking_lot 0.13.0",
- "serde",
- "serde_json",
- "tao",
- "ureq",
- "wry",
-]
-
-[[package]]
 name = "cipher"
 version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3900,6 +3883,23 @@ name = "static_assertions"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
+
+[[package]]
+name = "stream_viewer"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "eframe",
+ "image",
+ "keyring",
+ "libloading 0.9.1",
+ "parking_lot 0.13.0",
+ "serde",
+ "serde_json",
+ "tao",
+ "ureq",
+ "wry",
+]
 
 [[package]]
 name = "string_cache"

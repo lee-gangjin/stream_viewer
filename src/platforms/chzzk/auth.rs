@@ -11,7 +11,8 @@ use tao::platform::run_return::EventLoopExtRunReturn;
 use tao::window::WindowBuilder;
 use wry::{PageLoadEvent, WebContext, WebViewBuilder};
 
-const KEYRING_SERVICE: &str = "chzzk_viewer";
+const KEYRING_SERVICE: &str = "stream_viewer";
+const LEGACY_KEYRING_SERVICE: &str = "chzzk_viewer";
 const KEYRING_USER: &str = "naver_cookies";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -27,11 +28,21 @@ impl NaverCookies {
 }
 
 pub fn load_cookies() -> Option<NaverCookies> {
-    let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER).ok()?;
-    let raw = entry.get_password().ok()?;
-    serde_json::from_str::<NaverCookies>(&raw)
-        .ok()
-        .filter(|c| !c.nid_aut.is_empty() && !c.nid_ses.is_empty())
+    for service in [KEYRING_SERVICE, LEGACY_KEYRING_SERVICE] {
+        let Some(entry) = keyring::Entry::new(service, KEYRING_USER).ok() else {
+            continue;
+        };
+        let Some(raw) = entry.get_password().ok() else {
+            continue;
+        };
+        if let Some(cookies) = serde_json::from_str::<NaverCookies>(&raw)
+            .ok()
+            .filter(|c| !c.nid_aut.is_empty() && !c.nid_ses.is_empty())
+        {
+            return Some(cookies);
+        }
+    }
+    None
 }
 
 pub fn save_cookies(cookies: &NaverCookies) -> Result<()> {
@@ -45,17 +56,20 @@ pub fn save_cookies(cookies: &NaverCookies) -> Result<()> {
 }
 
 pub fn clear_cookies() -> Result<()> {
-    let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER)
-        .context("Windows 자격 증명 저장소 초기화 실패")?;
-    match entry.delete_credential() {
-        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-        Err(e) => Err(anyhow!("자격 증명 삭제 실패: {e}")),
+    for service in [KEYRING_SERVICE, LEGACY_KEYRING_SERVICE] {
+        let entry = keyring::Entry::new(service, KEYRING_USER)
+            .context("Windows 자격 증명 저장소 초기화 실패")?;
+        match entry.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => {}
+            Err(e) => return Err(anyhow!("자격 증명 삭제 실패: {e}")),
+        }
     }
+    Ok(())
 }
 
 /// Runs inside the isolated `--login` child process so WebView2 memory never stays in the main viewer.
 pub fn run_login_webview() -> Result<()> {
-    let temp_dir: PathBuf = std::env::temp_dir().join("chzzk_viewer_login_wv2");
+    let temp_dir: PathBuf = std::env::temp_dir().join("stream_viewer_login_wv2");
     let _ = std::fs::remove_dir_all(&temp_dir);
     let _ = std::fs::create_dir_all(&temp_dir);
 

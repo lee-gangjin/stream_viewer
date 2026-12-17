@@ -6,6 +6,7 @@ use std::time::Duration;
 use ureq::tls::{TlsConfig, TlsProvider};
 
 use super::auth::NaverCookies;
+use crate::platforms::{PlatformKind, PlatformProvider};
 use super::models::{
     ApiResponse, CategoriesContent, CategorySummary, ChannelDetail, ChannelPageData,
     ChannelVideosContent, FollowingLivesContent, LiveDetail, LivePlayback, LiveSummary,
@@ -348,6 +349,32 @@ pub fn parse_channel_id(input: &str) -> Result<String> {
     Ok(candidate.to_string())
 }
 
+impl PlatformProvider for ChzzkClient {
+    fn platform(&self) -> PlatformKind {
+        PlatformKind::Chzzk
+    }
+
+    fn fetch_popular_lives(&self, size: usize) -> Result<Vec<LiveSummary>> {
+        self.fetch_popular_lives(size)
+    }
+
+    fn fetch_following_lives(&self) -> Result<Vec<LiveSummary>> {
+        self.fetch_following_lives()
+    }
+
+    fn search_lives(&self, keyword: &str, size: usize) -> Result<Vec<LiveSummary>> {
+        self.search_lives(keyword, size)
+    }
+
+    fn resolve_live_stream(&self, input: &str) -> Result<ResolvedStream> {
+        self.resolve_live_stream(input)
+    }
+
+    fn set_follow(&self, channel_id: &str, follow: bool) -> Result<bool> {
+        self.set_follow(channel_id, follow)
+    }
+}
+
 fn percent_encode(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for byte in input.as_bytes() {
@@ -365,7 +392,7 @@ fn percent_encode(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{looks_like_channel_target, parse_channel_id, percent_encode};
-    use crate::chzzk::models::{
+    use crate::platforms::chzzk::models::{
         ApiResponse, CategoriesContent, ChannelDetail, ChannelVideosContent,
         FollowingLivesContent, LiveDetail, LivePlayback, LivesContent, SearchChannelsContent,
         SearchLivesContent, UserStatus,

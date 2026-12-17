@@ -10,9 +10,9 @@ use super::theme::{
     format_viewers, lerp_color, with_alpha,
 };
 use super::widgets::{
-    PillStyle, error_banner, icon_button, notice_banner, paint_badge, paint_bottom_scrim,
-    paint_circular_avatar, paint_icon_refresh, pill_button_sized, render_live_card_skeleton,
-    render_vod_card,
+    PillStyle, allocate_badge, error_banner, icon_button, notice_banner, paint_badge,
+    paint_bottom_scrim, paint_circular_avatar, paint_icon_refresh, pill_button_sized,
+    render_live_card_skeleton, render_vod_card,
 };
 use super::{MainView, StreamViewerApp};
 
@@ -100,10 +100,10 @@ impl StreamViewerApp {
                                 ui.add_space(SPACE_3);
                                 ui.vertical(|ui| {
                                     let (b1, _) = ui.allocate_exact_size(Vec2::new(180.0, 20.0), Sense::hover());
-                                    ui.painter().rect_filled(b1, CornerRadius::same(6), BG_SURFACE);
+                                    ui.painter().rect_filled(b1, CornerRadius::same(RADIUS_BADGE), BG_SURFACE);
                                     ui.add_space(SPACE_2);
                                     let (b2, _) = ui.allocate_exact_size(Vec2::new(120.0, 14.0), Sense::hover());
-                                    ui.painter().rect_filled(b2, CornerRadius::same(4), BG_SURFACE);
+                                    ui.painter().rect_filled(b2, CornerRadius::same(RADIUS_BADGE), BG_SURFACE);
                                 });
                             });
                         });
@@ -201,13 +201,8 @@ impl StreamViewerApp {
                                                     .color(TEXT_PRIMARY),
                                             );
                                             if detail.verified_mark == Some(true) {
-                                                let (r, _) = ui.allocate_exact_size(
-                                                    Vec2::new(40.0, 20.0),
-                                                    Sense::hover(),
-                                                );
-                                                paint_badge(
-                                                    ui.painter(),
-                                                    r.min,
+                                                allocate_badge(
+                                                    ui,
                                                     "인증",
                                                     bold_font(FONT_META),
                                                     accent_soft(),
@@ -218,13 +213,8 @@ impl StreamViewerApp {
                                                 );
                                             }
                                             if is_open {
-                                                let (r, _) = ui.allocate_exact_size(
-                                                    Vec2::new(44.0, 20.0),
-                                                    Sense::hover(),
-                                                );
-                                                paint_badge(
-                                                    ui.painter(),
-                                                    r.min,
+                                                allocate_badge(
+                                                    ui,
                                                     "LIVE",
                                                     bold_font(FONT_META),
                                                     LIVE_RED,
@@ -347,7 +337,7 @@ impl StreamViewerApp {
 
                             let bg = lerp_color(BG_SURFACE, BG_HOVER, hover_t);
                             let stroke_col = lerp_color(
-                                Color32::from_rgba_unmultiplied(0, 255, 163, 75),
+                                with_alpha(ACCENT, 0.30),
                                 ACCENT,
                                 hover_t,
                             );
@@ -491,7 +481,6 @@ impl StreamViewerApp {
                         }
                     });
 
-                let _ = with_alpha;
                 if trigger_login {
                     self.start_login(ctx);
                 }

@@ -15,8 +15,12 @@ pub const BG_PANEL: Color32 = Color32::from_rgb(18, 21, 27); // #12151B
 pub const BG_SURFACE: Color32 = Color32::from_rgb(24, 28, 36); // #181C24
 pub const BG_HOVER: Color32 = Color32::from_rgb(34, 39, 51); // #222733
 #[inline]
+pub fn scrim_color(alpha: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(SCRIM_RGB.0, SCRIM_RGB.1, SCRIM_RGB.2, alpha)
+}
+#[inline]
 pub fn bg_overlay() -> Color32 {
-    Color32::from_rgba_unmultiplied(10, 12, 16, 215)
+    scrim_color(215)
 }
 #[inline]
 pub fn border_hairline() -> Color32 {
@@ -30,6 +34,8 @@ pub const TEXT_MUTED: Color32 = Color32::from_rgb(110, 118, 133); // #6E7685
 pub const ACCENT: Color32 = Color32::from_rgb(0, 255, 163); // #00FFA3
 pub const LIVE_RED: Color32 = Color32::from_rgb(255, 59, 78); // #FF3B4E
 pub const DANGER: Color32 = Color32::from_rgb(255, 92, 108); // #FF5C6C
+pub const WARNING: Color32 = Color32::from_rgb(250, 204, 128); // #FACC80
+pub const SCRIM_RGB: (u8, u8, u8) = (10, 12, 16);
 
 #[inline]
 pub fn accent_soft() -> Color32 {

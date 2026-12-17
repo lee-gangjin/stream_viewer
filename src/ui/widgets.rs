@@ -12,10 +12,10 @@ use crate::platforms::chzzk::api::ChzzkClient;
 use crate::platforms::chzzk::models::{ChannelDetail, LiveSummary, VideoSummary};
 
 use super::theme::{
-    ACCENT, BG_HOVER, BG_PANEL, BG_SURFACE, DANGER, FONT_BODY, FONT_CARD_TITLE, FONT_META,
+    ACCENT, BG_APP, BG_HOVER, BG_PANEL, BG_SURFACE, DANGER, FONT_BODY, FONT_CARD_TITLE, FONT_META,
     LIVE_RED, RADIUS_BADGE, RADIUS_CARD, RADIUS_CONTROL, SPACE_1, SPACE_2, SPACE_3, TEXT_MUTED,
     TEXT_PRIMARY, TEXT_SECONDARY, accent_soft, bg_overlay, bold_font, border_hairline,
-    danger_soft, font, format_duration, format_viewers, lerp_color, with_alpha,
+    danger_soft, font, format_duration, format_viewers, lerp_color, scrim_color, with_alpha,
 };
 
 pub enum CardAction {
@@ -68,9 +68,8 @@ pub fn paint_bottom_scrim(
     let r = bottom_corner_radius.min(h * 0.5).min(rect.width() * 0.5).max(0.0);
 
     let mut mesh = Mesh::default();
-    let white = Color32::WHITE;
     let top_col = Color32::TRANSPARENT;
-    let bot_col = Color32::from_rgba_unmultiplied(10, 12, 16, bottom_alpha);
+    let bot_col = scrim_color(bottom_alpha);
 
     if r <= 0.5 {
         let idx = mesh.vertices.len() as u32;
@@ -80,7 +79,6 @@ pub fn paint_bottom_scrim(
         mesh.vertices.push(Vertex { pos: Pos2::new(rect.left(), rect.bottom()), uv: Pos2::ZERO, color: bot_col });
         mesh.add_triangle(idx, idx + 1, idx + 2);
         mesh.add_triangle(idx, idx + 2, idx + 3);
-        let _ = white;
         painter.add(Shape::mesh(mesh));
         return;
     }
@@ -88,7 +86,7 @@ pub fn paint_bottom_scrim(
     // Main upper band (top_y .. bottom - r)
     let mid_y = rect.bottom() - r;
     let mid_t = ((mid_y - top_y) / h).clamp(0.0, 1.0);
-    let mid_col = Color32::from_rgba_unmultiplied(10, 12, 16, (bottom_alpha as f32 * mid_t) as u8);
+    let mid_col = scrim_color((bottom_alpha as f32 * mid_t) as u8);
 
     let i0 = mesh.vertices.len() as u32;
     mesh.vertices.push(Vertex { pos: Pos2::new(rect.left(), top_y), uv: Pos2::ZERO, color: top_col });
@@ -116,7 +114,7 @@ pub fn paint_bottom_scrim(
         let ang = std::f32::consts::FRAC_PI_2 + std::f32::consts::FRAC_PI_2 * (s as f32 / steps as f32);
         let p = Pos2::new(bl_center.x + ang.cos() * r, bl_center.y + ang.sin() * r);
         let t = ((p.y - top_y) / h).clamp(0.0, 1.0);
-        let c = Color32::from_rgba_unmultiplied(10, 12, 16, (bottom_alpha as f32 * t) as u8);
+        let c = scrim_color((bottom_alpha as f32 * t) as u8);
         mesh.vertices.push(Vertex { pos: p, uv: Pos2::ZERO, color: c });
         if s > 0 {
             let cur = bl_c_idx + 1 + s as u32;
@@ -131,7 +129,7 @@ pub fn paint_bottom_scrim(
         let ang = std::f32::consts::FRAC_PI_2 * (s as f32 / steps as f32);
         let p = Pos2::new(br_center.x + ang.cos() * r, br_center.y + ang.sin() * r);
         let t = ((p.y - top_y) / h).clamp(0.0, 1.0);
-        let c = Color32::from_rgba_unmultiplied(10, 12, 16, (bottom_alpha as f32 * t) as u8);
+        let c = scrim_color((bottom_alpha as f32 * t) as u8);
         mesh.vertices.push(Vertex { pos: p, uv: Pos2::ZERO, color: c });
         if s > 0 {
             let cur = br_c_idx + 1 + s as u32;
@@ -145,7 +143,7 @@ pub fn paint_bottom_scrim(
 pub fn paint_top_scrim(painter: &egui::Painter, rect: Rect, scrim_height: f32, top_alpha: u8) {
     let h = scrim_height.min(rect.height()).max(1.0);
     let bot_y = rect.top() + h;
-    let top_col = Color32::from_rgba_unmultiplied(10, 12, 16, top_alpha);
+    let top_col = scrim_color(top_alpha);
     let bot_col = Color32::TRANSPARENT;
 
     let mut mesh = Mesh::default();
@@ -161,6 +159,35 @@ pub fn paint_top_scrim(painter: &egui::Painter, rect: Rect, scrim_height: f32, t
 // ============================================================================
 // Badges & Circular Avatar
 // ============================================================================
+
+/// Allocates exact Galley-measured space in a Ui layout and paints the badge.
+#[allow(clippy::too_many_arguments)]
+pub fn allocate_badge(
+    ui: &mut egui::Ui,
+    text: &str,
+    font_id: FontId,
+    bg: Color32,
+    fg: Color32,
+    pad_x: f32,
+    height: f32,
+    radius: u8,
+) -> Rect {
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font_id, fg);
+    let w = (galley.size().x + pad_x * 2.0).ceil();
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, height), Sense::hover());
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(radius), bg);
+    let text_pos = Pos2::new(
+        rect.left() + pad_x,
+        rect.center().y - galley.size().y * 0.5,
+    );
+    ui.painter().galley(text_pos, galley, fg);
+    rect
+}
+
+pub fn measure_badge_width(ui: &egui::Ui, text: &str, font_id: FontId, pad_x: f32) -> f32 {
+    (measure_text(ui, text, font_id).x + pad_x * 2.0).ceil()
+}
 
 /// Draws a pill/badge whose width is strictly measured from Galley (never guessed).
 pub fn paint_badge(
@@ -299,21 +326,21 @@ pub fn pill_button_sized(
     let hover_t = ui.ctx().animate_bool(id.with("hover"), hovered);
 
     let (bg, fg, stroke) = match (style, selected, enabled) {
-        (PillStyle::Accent, true, _) => (ACCENT, Color32::from_rgb(10, 14, 16), Stroke::NONE),
+        (PillStyle::Accent, true, _) => (ACCENT, BG_APP, Stroke::NONE),
         (PillStyle::Accent, false, true) => (
-            lerp_color(accent_soft(), Color32::from_rgba_unmultiplied(0, 255, 163, 56), hover_t),
+            lerp_color(accent_soft(), with_alpha(ACCENT, 0.22), hover_t),
             ACCENT,
-            Stroke::new(1.0, Color32::from_rgba_unmultiplied(0, 255, 163, 85)),
+            Stroke::new(1.0, with_alpha(ACCENT, 0.34)),
         ),
         (PillStyle::Danger, _, true) => (
-            lerp_color(danger_soft(), Color32::from_rgba_unmultiplied(255, 92, 108, 52), hover_t),
+            lerp_color(danger_soft(), with_alpha(DANGER, 0.20), hover_t),
             DANGER,
-            Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 92, 108, 95)),
+            Stroke::new(1.0, with_alpha(DANGER, 0.38)),
         ),
         (_, true, true) => (
-            lerp_color(accent_soft(), Color32::from_rgba_unmultiplied(0, 255, 163, 46), hover_t),
+            lerp_color(accent_soft(), with_alpha(ACCENT, 0.18), hover_t),
             ACCENT,
-            Stroke::new(1.0, Color32::from_rgba_unmultiplied(0, 255, 163, 120)),
+            Stroke::new(1.0, with_alpha(ACCENT, 0.48)),
         ),
         (_, _, false) => (BG_SURFACE, TEXT_MUTED, Stroke::NONE),
         (PillStyle::Neutral, false, true) => (
@@ -387,7 +414,7 @@ pub fn segmented_control(
         };
         if active_t > 0.01 || hover_t > 0.01 {
             ui.painter()
-                .rect_filled(seg_rect, CornerRadius::same(6), pill_bg);
+                .rect_filled(seg_rect, CornerRadius::same(RADIUS_BADGE), pill_bg);
         }
 
         let text_col = lerp_color(
@@ -493,7 +520,7 @@ pub fn custom_volume_slider(
     ui.painter().rect_filled(
         track_rect,
         CornerRadius::same(2),
-        with_alpha(Color32::from_rgba_unmultiplied(255, 255, 255, 55), alpha),
+        with_alpha(TEXT_PRIMARY, 0.22 * alpha),
     );
 
     if frac > 0.005 {
@@ -704,7 +731,7 @@ pub fn error_banner(
 
     egui::Frame::new()
         .fill(danger_soft())
-        .stroke(Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 92, 108, 90)))
+        .stroke(Stroke::new(1.0, with_alpha(DANGER, 0.35)))
         .corner_radius(CornerRadius::same(RADIUS_CONTROL))
         .inner_margin(egui::Margin::symmetric(SPACE_3 as i8, SPACE_2 as i8))
         .show(ui, |ui| {
@@ -764,7 +791,7 @@ pub fn notice_banner(ui: &mut egui::Ui, id_salt: &str, message: &str) -> bool {
     let mut dismiss = false;
     egui::Frame::new()
         .fill(accent_soft())
-        .stroke(Stroke::new(1.0, Color32::from_rgba_unmultiplied(0, 255, 163, 75)))
+        .stroke(Stroke::new(1.0, with_alpha(ACCENT, 0.30)))
         .corner_radius(CornerRadius::same(RADIUS_CONTROL))
         .inner_margin(egui::Margin::symmetric(SPACE_3 as i8, SPACE_2 as i8))
         .show(ui, |ui| {
@@ -807,17 +834,17 @@ pub fn render_live_card_skeleton(ui: &mut egui::Ui, card_w: f32, thumb_h: f32) {
     let text_w = (card_w - 40.0).max(40.0);
     ui.painter().rect_filled(
         Rect::from_min_size(Pos2::new(text_x, thumb_rect.bottom() + SPACE_2 + 2.0), Vec2::new(text_w * 0.88, 13.0)),
-        CornerRadius::same(4),
+        CornerRadius::same(RADIUS_BADGE),
         BG_SURFACE,
     );
     ui.painter().rect_filled(
         Rect::from_min_size(Pos2::new(text_x, thumb_rect.bottom() + SPACE_2 + 21.0), Vec2::new(text_w * 0.56, 12.0)),
-        CornerRadius::same(4),
+        CornerRadius::same(RADIUS_BADGE),
         BG_SURFACE,
     );
     ui.painter().rect_filled(
         Rect::from_min_size(Pos2::new(text_x, thumb_rect.bottom() + SPACE_2 + 39.0), Vec2::new(text_w * 0.4, 11.0)),
-        CornerRadius::same(4),
+        CornerRadius::same(RADIUS_BADGE),
         BG_SURFACE,
     );
 }
@@ -850,7 +877,7 @@ pub fn render_channel_chip(
     let hover_t = ctx.animate_bool(chip_id, resp.hovered());
     let bg = lerp_color(BG_SURFACE, BG_HOVER, hover_t);
     let stroke = if is_open {
-        Stroke::new(1.0, lerp_color(Color32::from_rgba_unmultiplied(0, 255, 163, 110), ACCENT, hover_t))
+        Stroke::new(1.0, lerp_color(with_alpha(ACCENT, 0.44), ACCENT, hover_t))
     } else if hover_t > 0.01 {
         Stroke::new(1.0, with_alpha(border_hairline(), hover_t))
     } else {
@@ -905,7 +932,7 @@ pub fn render_channel_chip(
             Color32::WHITE,
             5.0,
             17.0,
-            4,
+            RADIUS_BADGE,
         );
     }
 
@@ -975,7 +1002,7 @@ pub fn render_live_card(
             ui.painter().rect_filled(
                 thumb_rect,
                 CornerRadius::same(RADIUS_CARD),
-                Color32::from_rgba_unmultiplied(255, 255, 255, (14.0 * hover_t) as u8),
+                with_alpha(Color32::WHITE, 0.055 * hover_t),
             );
         }
         paint_bottom_scrim(ui.painter(), thumb_rect, 34.0, RADIUS_CARD as f32, 200);
@@ -1010,7 +1037,7 @@ pub fn render_live_card(
                 Pos2::new(thumb_rect.right() - SPACE_2, thumb_rect.top() + SPACE_2),
                 "19",
                 bold_font(FONT_META),
-                Color32::from_rgba_unmultiplied(210, 42, 60, 235),
+                with_alpha(LIVE_RED, 0.92),
                 Color32::WHITE,
                 5.0,
                 20.0,

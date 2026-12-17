@@ -9,15 +9,15 @@ use eframe::egui::{
 use eframe::egui_glow;
 
 use super::theme::{
-    ACCENT, BG_HOVER, BG_PANEL, BG_SURFACE, DANGER, FONT_BODY, FONT_META, LIVE_RED, RADIUS_BADGE,
-    RADIUS_CARD, RADIUS_CARD_LG, RADIUS_CONTROL, SPACE_1, SPACE_2, SPACE_3, TEXT_MUTED,
-    TEXT_PRIMARY, TEXT_SECONDARY, accent_soft, bg_overlay, bold_font, border_hairline, font,
-    format_viewers, lerp_color, with_alpha,
+    ACCENT, BG_HOVER, BG_PANEL, BG_SURFACE, FONT_BODY, FONT_META, LIVE_RED, RADIUS_BADGE,
+    RADIUS_CARD, RADIUS_CARD_LG, RADIUS_CONTROL, SPACE_2, SPACE_3, TEXT_MUTED, TEXT_PRIMARY,
+    TEXT_SECONDARY, accent_soft, bg_overlay, bold_font, border_hairline, font, format_viewers,
+    lerp_color, with_alpha,
 };
 use super::widgets::{
-    custom_volume_slider, error_banner, icon_button, notice_banner, paint_badge,
-    paint_bottom_scrim, paint_icon_fullscreen, paint_icon_play_pause,
-    paint_icon_stop, paint_icon_volume, paint_top_scrim,
+    allocate_badge, custom_volume_slider, error_banner, icon_button, notice_banner, paint_badge,
+    paint_bottom_scrim, paint_icon_fullscreen, paint_icon_play_pause, paint_icon_stop,
+    paint_icon_volume, paint_top_scrim,
 };
 use super::{MainView, StreamViewerApp};
 
@@ -144,10 +144,15 @@ impl StreamViewerApp {
                         }
                     });
                 } else if self.resolving_stream {
+                    let msg = "방송 정보를 불러오는 중...";
+                    let g = ui
+                        .painter()
+                        .layout_no_wrap(msg.to_owned(), font(FONT_BODY), TEXT_PRIMARY);
+                    let w = g.size().x + 32.0;
                     paint_badge(
                         ui.painter(),
-                        Pos2::new(rect.center().x - 95.0, rect.center().y - 18.0),
-                        "방송 정보를 불러오는 중...",
+                        Pos2::new(rect.center().x - w * 0.5, rect.center().y - 18.0),
+                        msg,
                         font(FONT_BODY),
                         bg_overlay(),
                         TEXT_PRIMARY,
@@ -228,10 +233,9 @@ impl StreamViewerApp {
                             ui.spacing_mut().item_spacing.x = SPACE_2;
 
                             if let Some(stream) = &self.current_stream {
-                                // LIVE dot badge
-                                paint_badge(
-                                    ui.painter(),
-                                    Pos2::new(ui.cursor().left(), ui.cursor().center().y - 10.0),
+                                // LIVE badge (Galley-measured width)
+                                allocate_badge(
+                                    ui,
                                     "LIVE",
                                     bold_font(FONT_META),
                                     with_alpha(LIVE_RED, controls_alpha),
@@ -240,7 +244,6 @@ impl StreamViewerApp {
                                     20.0,
                                     RADIUS_BADGE,
                                 );
-                                ui.add_space(46.0);
 
                                 // Clickable channel name
                                 let ch_galley = ui.painter().layout_no_wrap(
@@ -436,8 +439,6 @@ impl StreamViewerApp {
                     }
                 }
             });
-
-        let _ = (DANGER, SPACE_1);
     }
 
     fn render_floating_control_bar(
@@ -674,13 +675,9 @@ fn faded_pill(
     let hover_t = ui.ctx().animate_bool(id.with("hov"), enabled && resp.hovered());
 
     let base_bg = if active {
-        lerp_color(accent_soft(), Color32::from_rgba_unmultiplied(0, 255, 163, 56), hover_t)
+        lerp_color(accent_soft(), with_alpha(ACCENT, 0.22), hover_t)
     } else {
-        lerp_color(
-            Color32::from_rgba_unmultiplied(255, 255, 255, 18),
-            BG_HOVER,
-            hover_t,
-        )
+        lerp_color(with_alpha(Color32::WHITE, 0.07), BG_HOVER, hover_t)
     };
     let stroke = if active {
         Stroke::new(1.0, with_alpha(ACCENT, 0.55 * alpha))
@@ -733,7 +730,7 @@ fn quality_menu_item(ui: &mut egui::Ui, label: &str, selected: bool) -> bool {
     };
     if selected || hov_t > 0.01 {
         ui.painter()
-            .rect_filled(rect, CornerRadius::same(6), bg);
+            .rect_filled(rect, CornerRadius::same(RADIUS_BADGE), bg);
     }
 
     let fg = if selected { ACCENT } else { TEXT_PRIMARY };

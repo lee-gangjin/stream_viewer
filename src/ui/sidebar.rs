@@ -1,18 +1,19 @@
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, CursorIcon, Margin, Pos2, Rect, Sense, Stroke, StrokeKind,
+    self, Align2, CornerRadius, CursorIcon, Margin, Pos2, Rect, Sense, Stroke, StrokeKind,
     Vec2,
     text::{LayoutJob, TextFormat, TextWrapping},
 };
 
 use super::theme::{
-    ACCENT, BG_HOVER, BG_PANEL, BG_SURFACE, FONT_BODY, FONT_META, LIVE_RED, RADIUS_CARD,
-    RADIUS_CONTROL, SIDEBAR_WIDTH, SPACE_1, SPACE_2, SPACE_3, TEXT_MUTED, TEXT_PRIMARY,
-    TEXT_SECONDARY, accent_soft, bold_font, border_hairline, font, format_viewers, lerp_color,
-    with_alpha,
+    ACCENT, BG_HOVER, BG_PANEL, BG_SURFACE, FONT_BODY, FONT_META, LIVE_RED, RADIUS_BADGE,
+    RADIUS_CARD, RADIUS_CONTROL, SIDEBAR_WIDTH, SPACE_1, SPACE_2, SPACE_3, TEXT_MUTED,
+    TEXT_PRIMARY, TEXT_SECONDARY, accent_soft, bold_font, border_hairline, font, format_viewers,
+    lerp_color, with_alpha,
 };
 use super::widgets::{
-    PillStyle, error_banner, measure_text, paint_badge, paint_circular_avatar, paint_icon_close,
-    paint_icon_refresh, paint_icon_search, pill_button_sized, segmented_control, icon_button,
+    PillStyle, error_banner, icon_button, measure_badge_width, measure_text, paint_badge,
+    paint_circular_avatar, paint_icon_close, paint_icon_refresh, paint_icon_search,
+    pill_button_sized, segmented_control,
 };
 use super::{SidebarTab, StreamViewerApp};
 
@@ -199,7 +200,7 @@ impl StreamViewerApp {
                                 Pos2::new(r.left() + 52.0, r.top() + 11.0),
                                 Vec2::new((w - 110.0).max(40.0), 12.0),
                             ),
-                            CornerRadius::same(4),
+                            CornerRadius::same(RADIUS_BADGE),
                             BG_SURFACE,
                         );
                         ui.painter().rect_filled(
@@ -207,7 +208,7 @@ impl StreamViewerApp {
                                 Pos2::new(r.left() + 52.0, r.top() + 29.0),
                                 Vec2::new((w - 135.0).max(30.0), 11.0),
                             ),
-                            CornerRadius::same(4),
+                            CornerRadius::same(RADIUS_BADGE),
                             BG_SURFACE,
                         );
                         ui.add_space(SPACE_1);
@@ -321,7 +322,11 @@ impl StreamViewerApp {
                             // Center: 1-line nickname (13px) + 2-line category/title (12px)
                             let text_x = av_rect.right() + SPACE_2 + 2.0;
                             let name_avail = (row_rect.right() - right_block_w - text_x - 4.0).max(30.0);
-                            let adult_w = if adult { 28.0 } else { 0.0 };
+                            let adult_w = if adult {
+                                measure_badge_width(ui, "19", bold_font(FONT_META), 4.0) + 4.0
+                            } else {
+                                0.0
+                            };
 
                             let mut name_job = LayoutJob::single_section(
                                 ch_name.to_owned(),
@@ -350,11 +355,11 @@ impl StreamViewerApp {
                                     ),
                                     "19",
                                     bold_font(FONT_META),
-                                    Color32::from_rgba_unmultiplied(255, 59, 78, 45),
+                                    with_alpha(LIVE_RED, 0.18),
                                     LIVE_RED,
                                     4.0,
                                     16.0,
-                                    4,
+                                    RADIUS_BADGE,
                                 );
                             }
 

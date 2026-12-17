@@ -731,6 +731,7 @@ fn parse_single_message(
 /// Split chat text into plain text spans and `{:emoji_id:}` inline emoji segments.
 pub fn parse_chat_segments(text: &str, emojis: &HashMap<String, String>) -> Vec<ChatSegment> {
     let mut segments = Vec::new();
+    let mut plain_start = 0usize;
     let mut cursor = 0usize;
 
     while let Some(rel_start) = text[cursor..].find("{:") {
@@ -744,29 +745,23 @@ pub fn parse_chat_segments(text: &str, emojis: &HashMap<String, String>) -> Vec<
                 && let Some(url) = emojis.get(emoji_id)
                 && !url.is_empty()
             {
-                if start > cursor {
-                    segments.push(ChatSegment::Text(text[cursor..start].to_string()));
+                if start > plain_start {
+                    segments.push(ChatSegment::Text(text[plain_start..start].to_string()));
                 }
                 segments.push(ChatSegment::Emoji {
                     id: emoji_id.to_string(),
                     url: url.clone(),
                 });
-                cursor = end + 2;
+                plain_start = end + 2;
+                cursor = plain_start;
                 continue;
             }
         }
-        let next_pos = start + 2;
-        if next_pos > cursor {
-            segments.push(ChatSegment::Text(text[cursor..next_pos].to_string()));
-        }
-        cursor = next_pos;
+        cursor = after_prefix;
     }
 
-    if cursor < text.len() {
-        segments.push(ChatSegment::Text(text[cursor..].to_string()));
-    }
-    if segments.is_empty() && !text.is_empty() {
-        segments.push(ChatSegment::Text(text.to_string()));
+    if plain_start < text.len() {
+        segments.push(ChatSegment::Text(text[plain_start..].to_string()));
     }
     segments
 }

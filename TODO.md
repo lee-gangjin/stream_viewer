@@ -38,6 +38,12 @@
   - 인앱 자동 업데이트 제외 (수동 다운로드 유지), 채팅/후원/충전/구독/광고 제외
 - [ ] **GitHub Actions `android.yml` APK 빌드 및 실기기 테스트**
 
+- [x] **인앱 자동 업데이트 (GitHub Releases 고정 피드 `stream_viewer-feed/latest.json`)**
+  - `.github/workflows/release.yml`: Windows `.zip` / Android `.apk` 병합 배포 (`concurrency: { group: stream_viewer-feed, cancel-in-progress: false }`, 자동 변경 노트)
+  - 보안 검증: HTTPS + 동일 저장소 `releases/download/`, 수동 리다이렉트 최대 5회 + 허용 호스트, 피드 64KB / 패키지 1GB 상한, `size` + `sha256`, 필수 실행 파일(`stream_viewer.exe` / `AndroidManifest.xml`) 검증
+  - Windows: 분리된 PowerShell 헬퍼(`helper-ready` 핸드셰이크) → 종료 → 교체·재실행 (`update_dialog.rs`)
+  - Android: `FileProvider` + `REQUEST_INSTALL_PACKAGES` 시스템 설치 화면 호출 (`Updater.kt`, `UpdateDialog.kt`)
+
 ---
 
 ## 3. 남은 작업

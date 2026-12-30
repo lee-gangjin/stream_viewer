@@ -1,0 +1,340 @@
+name: Release & Update Feed
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version without leading v (empty = Cargo.toml version)'
+        required: false
+        type: string
+      notes:
+        description: 'Release notes (empty = auto-generate from git log since previous v* tag)'
+        required: false
+        type: string
+      publish_windows:
+        description: 'Build and publish Windows zip package'
+        required: false
+        default: true
+        type: boolean
+      publish_android:
+        description: 'Build and publish Android APK package'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  meta:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.info.outputs.version }}
+      tag: ${{ steps.info.outputs.tag }}
+      build_number: ${{ steps.info.outputs.build_number }}
+      publish_windows: ${{ steps.info.outputs.publish_windows }}
+      publish_android: ${{ steps.info.outputs.publish_android }}
+    steps:
+      - name: Checkout repository (full history for release notes)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve version, tag, build number, and release notes
+        id: info
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_NOTES: ${{ inputs.notes }}
+          INPUT_WIN: ${{ inputs.publish_windows }}
+          INPUT_AND: ${{ inputs.publish_android }}
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VER="${GITHUB_REF_NAME#v}"
+            PUB_WIN="true"
+            PUB_AND="true"
+          elif [[ -n "${INPUT_VERSION}" ]]; then
+            VER="${INPUT_VERSION#v}"
+            PUB_WIN="${INPUT_WIN:-true}"
+            PUB_AND="${INPUT_AND:-true}"
+          else
+            VER="$(grep -m1 '^version' windows/Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')"
+            PUB_WIN="${INPUT_WIN:-true}"
+            PUB_AND="${INPUT_AND:-true}"
+          fi
+          TAG="v${VER}"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "build_number=${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+          echo "publish_windows=${PUB_WIN}" >> "$GITHUB_OUTPUT"
+          echo "publish_android=${PUB_AND}" >> "$GITHUB_OUTPUT"
+
+          if [[ -n "${INPUT_NOTES}" ]]; then
+            printf '%s\n' "${INPUT_NOTES}" > release_notes.md
+          else
+            PREV_TAG="$(git tag --list 'v*' --sort=-v:refname | grep -Fxv "${TAG}" | head -n1 || true)"
+            if [[ -n "${PREV_TAG}" ]]; then
+              git log "${PREV_TAG}..HEAD" --pretty=format:"- %s (%h)" > release_notes.md
+            else
+              git log -n 20 --pretty=format:"- %s (%h)" > release_notes.md
+            fi
+            if [[ ! -s release_notes.md ]]; then
+              echo "- Stream Viewer ${TAG} release" > release_notes.md
+            fi
+          fi
+
+      - name: Upload release notes
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-notes
+          path: release_notes.md
+          retention-days: 1
+
+  build-windows:
+    needs: meta
+    if: needs.meta.outputs.publish_windows == 'true'
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: windows
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable (MSVC)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: windows
+
+      - name: Test
+        run: cargo test
+
+      - name: Build release binary
+        env:
+          STREAM_VIEWER_BUILD_NUMBER: ${{ needs.meta.outputs.build_number }}
+        run: cargo build --release
+
+      - name: Package runtime-only Windows zip and compute SHA-256
+        shell: pwsh
+        env:
+          VER: ${{ needs.meta.outputs.version }}
+          TAG: ${{ needs.meta.outputs.tag }}
+        run: |
+          $stage = "dist_stage"
+          New-Item -ItemType Directory -Force -Path $stage, dist | Out-Null
+          Copy-Item "target/release/stream_viewer.exe" "$stage/" -Force
+          Get-ChildItem -Path "target/release" -Filter "*.dll" -ErrorAction SilentlyContinue | ForEach-Object {
+            Copy-Item $_.FullName "$stage/" -Force
+          }
+          if (Test-Path "target/release/data") {
+            Copy-Item "target/release/data" "$stage/data" -Recurse -Force
+          }
+          $zipName = "stream_viewer-v$env:VER-windows-x64.zip"
+          $zipPath = "dist/$zipName"
+          Compress-Archive -Path "$stage/*" -DestinationPath $zipPath -Force
+          $size = (Get-Item $zipPath).Length
+          $sha = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLower()
+          $url = "https://github.com/${{ github.repository }}/releases/download/$env:TAG/$zipName"
+          $meta = [ordered]@{
+            platform = "windows"
+            file = $zipName
+            url = $url
+            size = [int64]$size
+            sha256 = $sha
+          } | ConvertTo-Json
+          Set-Content -Path "dist/windows-meta.json" -Value $meta -Encoding UTF8
+          Write-Host "Packaged $zipName ($size bytes, sha256=$sha)"
+
+      - name: Upload Windows package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: |
+            windows/dist/*.zip
+            windows/dist/windows-meta.json
+          retention-days: 3
+          if-no-files-found: error
+
+  build-android:
+    needs: meta
+    if: needs.meta.outputs.publish_android == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Gradle 8.10.2
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+
+      - name: Build release APK (R8 optimized, debug-signed for sideloading)
+        env:
+          STREAM_VIEWER_BUILD_NUMBER: ${{ needs.meta.outputs.build_number }}
+        run: gradle assembleRelease --no-daemon
+
+      - name: Package Android APK and compute SHA-256
+        env:
+          VER: ${{ needs.meta.outputs.version }}
+          TAG: ${{ needs.meta.outputs.tag }}
+        run: |
+          mkdir -p dist
+          APK_NAME="stream_viewer-v${VER}-android.apk"
+          cp app/build/outputs/apk/release/app-release.apk "dist/${APK_NAME}"
+          SIZE="$(stat -c%s "dist/${APK_NAME}")"
+          SHA="$(sha256sum "dist/${APK_NAME}" | awk '{print tolower($1)}')"
+          URL="https://github.com/${{ github.repository }}/releases/download/${TAG}/${APK_NAME}"
+          jq -n \
+            --arg platform "android" \
+            --arg file "${APK_NAME}" \
+            --arg url "${URL}" \
+            --argjson size "${SIZE}" \
+            --arg sha256 "${SHA}" \
+            '{platform: $platform, file: $file, url: $url, size: $size, sha256: $sha256}' \
+            > dist/android-meta.json
+          echo "Packaged ${APK_NAME} (${SIZE} bytes, sha256=${SHA})"
+
+      - name: Upload Android package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-android
+          path: |
+            android/dist/*.apk
+            android/dist/android-meta.json
+          retention-days: 3
+          if-no-files-found: error
+
+  publish-feed:
+    needs: [meta, build-windows, build-android]
+    if: |
+      always() &&
+      needs.meta.result == 'success' &&
+      (needs.build-windows.result == 'success' || needs.build-android.result == 'success')
+    runs-on: ubuntu-latest
+    concurrency:
+      group: stream_viewer-feed
+      cancel-in-progress: false
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Publish versioned release assets and merge latest.json feed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          VERSION: ${{ needs.meta.outputs.version }}
+          TAG: ${{ needs.meta.outputs.tag }}
+          BUILD_NUMBER: ${{ needs.meta.outputs.build_number }}
+          FEED_TAG: stream_viewer-feed
+        run: |
+          set -euo pipefail
+          NOTES_FILE="artifacts/release-notes/release_notes.md"
+          mkdir -p upload_assets
+
+          # Ensure versioned release exists
+          if ! gh release view "${TAG}" --repo "${REPO}" >/dev/null 2>&1; then
+            gh release create "${TAG}" --repo "${REPO}" \
+              --title "Stream Viewer ${TAG}" \
+              --notes-file "${NOTES_FILE}" \
+              --latest
+          else
+            gh release edit "${TAG}" --repo "${REPO}" --notes-file "${NOTES_FILE}"
+          fi
+
+          # Collect built files & metadata
+          META_FILES=()
+          for f in artifacts/release-windows/*.zip artifacts/release-android/*.apk; do
+            if [[ -f "$f" ]]; then
+              gh release upload "${TAG}" "$f" --repo "${REPO}" --clobber
+            fi
+          done
+          for m in artifacts/release-windows/windows-meta.json artifacts/release-android/android-meta.json; do
+            if [[ -f "$m" ]]; then
+              META_FILES+=("$m")
+            fi
+          done
+
+          # Fetch existing latest.json from fixed feed prerelease (if present)
+          if gh release download "${FEED_TAG}" --repo "${REPO}" --pattern "latest.json" --dir . --clobber 2>/dev/null; then
+            EXISTING_JSON="latest.json"
+          else
+            EXISTING_JSON=""
+          fi
+
+          HTML_URL="https://github.com/${REPO}/releases/tag/${TAG}"
+          PUBLISHED_AT="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+
+          python3 - "${EXISTING_JSON}" "${VERSION}" "${BUILD_NUMBER}" "${TAG}" "${HTML_URL}" "${PUBLISHED_AT}" "${NOTES_FILE}" "${META_FILES[@]}" <<'PY'
+          import json, sys, os
+
+          existing_path, ver, build_num, tag, html_url, published_at, notes_path = sys.argv[1:8]
+          meta_paths = sys.argv[8:]
+          build_num = int(build_num)
+          with open(notes_path, "r", encoding="utf-8") as nf:
+              notes = nf.read().strip()
+
+          packages = {}
+          assets = []
+          if existing_path and os.path.exists(existing_path):
+              try:
+                  with open(existing_path, "r", encoding="utf-8-sig") as f:
+                      prev = json.load(f)
+                  if prev.get("version") == ver:
+                      packages = dict(prev.get("packages") or {})
+                      assets = list(prev.get("assets") or [])
+              except Exception:
+                  pass
+
+          for mp in meta_paths:
+              with open(mp, "r", encoding="utf-8-sig") as f:
+                  m = json.load(f)
+              packages[m["platform"]] = {
+                  "url": m["url"],
+                  "size": int(m["size"]),
+                  "sha256": m["sha256"].lower(),
+              }
+              if m["url"] not in assets:
+                  assets.append(m["url"])
+
+          feed = {
+              "version": ver,
+              "buildNumber": build_num,
+              "tag": tag,
+              "htmlUrl": html_url,
+              "notes": notes,
+              "assets": assets,
+              "packages": packages,
+              "publishedAt": published_at,
+          }
+          with open("merged_latest.json", "w", encoding="utf-8") as f:
+              json.dump(feed, f, ensure_ascii=False, indent=2)
+          print(json.dumps(feed, ensure_ascii=False, indent=2))
+          PY
+
+          mv merged_latest.json latest.json
+
+          # Ensure fixed feed prerelease exists and overwrite latest.json
+          if ! gh release view "${FEED_TAG}" --repo "${REPO}" >/dev/null 2>&1; then
+            gh release create "${FEED_TAG}" latest.json --repo "${REPO}" \
+              --title "Stream Viewer Update Feed" \
+              --notes "Automated update metadata feed (do not delete)." \
+              --prerelease
+          else
+            gh release upload "${FEED_TAG}" latest.json --repo "${REPO}" --clobber
+          fi

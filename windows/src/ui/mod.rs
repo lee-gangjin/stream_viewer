@@ -5,6 +5,7 @@ mod player_bar;
 mod sidebar;
 mod theme;
 mod top_bar;
+mod update_dialog;
 mod widgets;
 
 use std::path::PathBuf;
@@ -29,6 +30,7 @@ use crate::platforms::chzzk::models::{
 use crate::player::mpv::MpvPlayer;
 
 use theme::{BG_PANEL, RADIUS_CARD, border_hairline, configure_style, install_korean_font};
+use update_dialog::UpdateUiState;
 use widgets::error_banner;
 
 const MAX_RECENT_SEARCHES: usize = 8;
@@ -106,6 +108,16 @@ enum BgMessage {
     LoginFinished(Result<bool, String>),
     FollowToggled(String, Result<bool, String>),
     EmojiPacksLoaded(String, Result<Vec<EmojiItem>, String>),
+    UpdateChecked {
+        manual: bool,
+        res: Result<Option<crate::updater::AvailableUpdate>, String>,
+    },
+    UpdateInstallStatus(String),
+    UpdateInstallProgress {
+        downloaded: u64,
+        total: u64,
+    },
+    UpdateInstallFinished(Result<(), String>),
 }
 
 pub struct StreamViewerApp {
@@ -176,6 +188,10 @@ pub struct StreamViewerApp {
     pub(crate) chat_focus_requested: bool,
     pub(crate) last_pointer_move: Instant,
     pub(crate) vod_seek_drag: Option<f64>,
+
+    pub(crate) update_dialog_open: bool,
+    pub(crate) update_state: UpdateUiState,
+    pub(crate) update_available_badge: bool,
 
     bg_tx: Sender<BgMessage>,
     bg_rx: Receiver<BgMessage>,
@@ -262,6 +278,9 @@ impl StreamViewerApp {
             chat_focus_requested: false,
             last_pointer_move: Instant::now(),
             vod_seek_drag: None,
+            update_dialog_open: false,
+            update_state: UpdateUiState::Idle,
+            update_available_badge: false,
             bg_tx,
             bg_rx,
         };
@@ -272,7 +291,76 @@ impl StreamViewerApp {
         if has_cookies {
             app.verify_user_status(&cc.egui_ctx);
         }
+        app.start_update_check(false, &cc.egui_ctx);
         app
+    }
+
+    pub(crate) fn start_update_check(&mut self, manual: bool, ctx: &egui::Context) {
+        if matches!(
+            self.update_state,
+            UpdateUiState::Checking | UpdateUiState::Installing { .. }
+        ) {
+            if manual {
+                self.update_dialog_open = true;
+            }
+            return;
+        }
+        self.update_state = UpdateUiState::Checking;
+        if manual {
+            self.update_dialog_open = true;
+        }
+        let tx = self.bg_tx.clone();
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                crate::updater::check_for_update().map_err(|e| format!("{e:#}"))
+            }))
+            .unwrap_or_else(|_| Err("업데이트 확인 중 내부 오류가 발생했습니다.".into()));
+            let _ = tx.send(BgMessage::UpdateChecked { manual, res });
+            ctx.request_repaint();
+        });
+    }
+
+    pub(crate) fn start_update_install(
+        &mut self,
+        update: crate::updater::AvailableUpdate,
+        ctx: &egui::Context,
+    ) {
+        if matches!(self.update_state, UpdateUiState::Installing { .. }) {
+            return;
+        }
+        let total = update.package.size;
+        self.update_state = UpdateUiState::Installing {
+            status: "업데이트 준비 중...".into(),
+            downloaded: 0,
+            total,
+        };
+        let tx = self.bg_tx.clone();
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            let tx_ev = tx.clone();
+            let ctx_ev = ctx.clone();
+            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                crate::updater::download_verify_and_launch_helper(&update, |ev| {
+                    match ev {
+                        crate::updater::UpdateInstallEvent::Status(s) => {
+                            let _ = tx_ev.send(BgMessage::UpdateInstallStatus(s));
+                        }
+                        crate::updater::UpdateInstallEvent::Progress { downloaded, total } => {
+                            let _ = tx_ev.send(BgMessage::UpdateInstallProgress {
+                                downloaded,
+                                total,
+                            });
+                        }
+                    }
+                    ctx_ev.request_repaint();
+                })
+                .map_err(|e| format!("{e:#}"))
+            }))
+            .unwrap_or_else(|_| Err("업데이트 설치 중 내부 오류가 발생했습니다.".into()));
+            let _ = tx.send(BgMessage::UpdateInstallFinished(res));
+            ctx.request_repaint();
+        });
     }
 
     pub(crate) fn is_logged_in(&self) -> bool {
@@ -941,6 +1029,54 @@ impl StreamViewerApp {
                         session.set_emoji_packs(packs);
                     }
                 }
+                BgMessage::UpdateChecked { manual, res } => match res {
+                    Ok(Some(upd)) => {
+                        self.update_available_badge = true;
+                        self.update_state = UpdateUiState::Available(upd);
+                        self.update_dialog_open = true;
+                    }
+                    Ok(None) => {
+                        self.update_available_badge = false;
+                        self.update_state = UpdateUiState::UpToDate;
+                        if manual {
+                            self.update_dialog_open = true;
+                        }
+                    }
+                    Err(e) => {
+                        if manual {
+                            self.update_state = UpdateUiState::Error(e);
+                            self.update_dialog_open = true;
+                        } else {
+                            self.update_state = UpdateUiState::Idle;
+                        }
+                    }
+                },
+                BgMessage::UpdateInstallStatus(s) => {
+                    if let UpdateUiState::Installing { status, .. } = &mut self.update_state {
+                        *status = s;
+                    }
+                }
+                BgMessage::UpdateInstallProgress { downloaded, total } => {
+                    if let UpdateUiState::Installing {
+                        downloaded: d,
+                        total: t,
+                        ..
+                    } = &mut self.update_state
+                    {
+                        *d = downloaded;
+                        *t = total;
+                    }
+                }
+                BgMessage::UpdateInstallFinished(res) => match res {
+                    Ok(()) => {
+                        // Helper verified `helper-ready` handshake; exit so it can replace & relaunch.
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                    Err(e) => {
+                        self.update_state = UpdateUiState::Error(e);
+                        self.update_dialog_open = true;
+                    }
+                },
             }
         }
     }
@@ -1084,6 +1220,7 @@ impl eframe::App for StreamViewerApp {
         }
 
         self.render_global_auth_toast(&ctx);
+        self.render_update_dialog(&ctx);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

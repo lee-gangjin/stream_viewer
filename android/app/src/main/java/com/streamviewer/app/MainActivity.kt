@@ -29,7 +29,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import com.streamviewer.app.data.ChzzkApi
 import com.streamviewer.app.data.Prefs
+import com.streamviewer.app.data.Updater
 import com.streamviewer.app.data.UserStatus
+import com.streamviewer.app.ui.AndroidUpdateState
 import com.streamviewer.app.ui.ChannelScreen
 import com.streamviewer.app.ui.FollowingScreen
 import com.streamviewer.app.ui.HomeScreen
@@ -37,6 +39,7 @@ import com.streamviewer.app.ui.LoginScreen
 import com.streamviewer.app.ui.PlayerScreen
 import com.streamviewer.app.ui.PlayerTarget
 import com.streamviewer.app.ui.SearchScreen
+import com.streamviewer.app.ui.UpdateDialog
 import kotlinx.coroutines.launch
 
 private enum class RootTab(val label: String) {
@@ -75,6 +78,9 @@ class MainActivity : ComponentActivity() {
                 var currentTab by remember { mutableStateOf(RootTab.HOME) }
                 val overlayStack = remember { mutableStateListOf<OverlayRoute>() }
                 var userStatus by remember { mutableStateOf<UserStatus?>(null) }
+                var updateState by remember { mutableStateOf<AndroidUpdateState>(AndroidUpdateState.Idle) }
+                var showUpdateDialog by remember { mutableStateOf(false) }
+                var hasUpdateBadge by remember { mutableStateOf(false) }
 
                 fun verifyUser() {
                     if (!prefs.hasCookies()) {
@@ -95,7 +101,41 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                LaunchedEffect(Unit) { verifyUser() }
+                fun checkUpdate(manual: Boolean) {
+                    if (updateState is AndroidUpdateState.Checking || updateState is AndroidUpdateState.Downloading) {
+                        if (manual) showUpdateDialog = true
+                        return
+                    }
+                    updateState = AndroidUpdateState.Checking
+                    if (manual) showUpdateDialog = true
+                    scope.launch {
+                        runCatching { Updater.checkForUpdate() }
+                            .onSuccess { upd ->
+                                if (upd != null) {
+                                    hasUpdateBadge = true
+                                    updateState = AndroidUpdateState.Available(upd)
+                                    showUpdateDialog = true
+                                } else {
+                                    hasUpdateBadge = false
+                                    updateState = AndroidUpdateState.UpToDate
+                                    if (manual) showUpdateDialog = true
+                                }
+                            }
+                            .onFailure { err ->
+                                if (manual) {
+                                    updateState = AndroidUpdateState.Error(err.message ?: "업데이트 확인 실패")
+                                    showUpdateDialog = true
+                                } else {
+                                    updateState = AndroidUpdateState.Idle
+                                }
+                            }
+                    }
+                }
+
+                LaunchedEffect(Unit) {
+                    verifyUser()
+                    checkUpdate(manual = false)
+                }
 
                 val topOverlay = overlayStack.lastOrNull()
                 BackHandler(enabled = overlayStack.isNotEmpty()) {
@@ -166,6 +206,8 @@ class MainActivity : ComponentActivity() {
                             null -> when (currentTab) {
                                 RootTab.HOME -> HomeScreen(
                                     api = api,
+                                    hasUpdate = hasUpdateBadge,
+                                    onCheckUpdate = { checkUpdate(manual = true) },
                                     onPlayLive = { cid -> overlayStack.add(OverlayRoute.Player(PlayerTarget.Live(cid))) },
                                     onOpenChannel = { cid -> overlayStack.add(OverlayRoute.Channel(cid)) },
                                 )
@@ -194,6 +236,30 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
+                }
+
+                if (showUpdateDialog) {
+                    UpdateDialog(
+                        state = updateState,
+                        onInstall = { upd ->
+                            updateState = AndroidUpdateState.Downloading(0L, upd.pkg.size)
+                            scope.launch {
+                                runCatching {
+                                    Updater.downloadAndVerifyApk(applicationContext, upd) { d, t ->
+                                        updateState = AndroidUpdateState.Downloading(d, t)
+                                    }
+                                }.onSuccess { apk ->
+                                    showUpdateDialog = false
+                                    updateState = AndroidUpdateState.Available(upd)
+                                    Updater.launchApkInstaller(applicationContext, apk)
+                                }.onFailure { err ->
+                                    updateState = AndroidUpdateState.Error(err.message ?: "업데이트 설치 실패")
+                                }
+                            }
+                        },
+                        onRetry = { checkUpdate(manual = true) },
+                        onDismiss = { showUpdateDialog = false },
+                    )
                 }
             }
         }

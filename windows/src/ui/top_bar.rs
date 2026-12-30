@@ -9,8 +9,8 @@ use super::theme::{
     TOP_BAR_HEIGHT, bold_font, border_hairline, font, lerp_color, with_alpha,
 };
 use super::widgets::{
-    PillStyle, icon_button, measure_text, paint_icon_close, paint_icon_menu, paint_icon_pin,
-    paint_icon_search, pill_button_sized,
+    PillStyle, icon_button, measure_text, paint_icon_close, paint_icon_download, paint_icon_menu,
+    paint_icon_pin, paint_icon_search, pill_button_sized,
 };
 use super::{FeedMode, MainView, ResolvedMedia, StreamViewerApp};
 
@@ -326,6 +326,33 @@ impl StreamViewerApp {
                         .clicked()
                         {
                             self.toggle_always_on_top(ctx);
+                        }
+
+                        let has_upd = self.update_available_badge;
+                        let upd_resp = icon_button(
+                            ui,
+                            ui.make_persistent_id("top_update_btn"),
+                            Vec2::splat(32.0),
+                            true,
+                            None,
+                            |p, c, col| {
+                                paint_icon_download(p, c, if has_upd { ACCENT } else { col });
+                                if has_upd {
+                                    p.circle_filled(Pos2::new(c.x + 8.0, c.y - 8.0), 3.5, ACCENT);
+                                }
+                            },
+                        )
+                        .on_hover_text(if has_upd {
+                            "새 업데이트 사용 가능 — 클릭하여 설치"
+                        } else {
+                            "업데이트 확인"
+                        });
+                        if upd_resp.clicked() {
+                            if has_upd {
+                                self.update_dialog_open = true;
+                            } else {
+                                self.start_update_check(true, ctx);
+                            }
                         }
 
                         self.render_account_controls(ui, ctx);

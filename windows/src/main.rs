@@ -4,6 +4,7 @@ mod image_cache;
 mod platforms;
 mod player;
 mod ui;
+mod updater;
 
 use eframe::egui;
 

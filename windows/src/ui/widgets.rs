@@ -781,6 +781,14 @@ pub fn paint_icon_theater(painter: &egui::Painter, c: Pos2, active: bool, color:
     }
 }
 
+pub fn paint_icon_download(painter: &egui::Painter, c: Pos2, color: Color32) {
+    let s = Stroke::new(1.7, color);
+    painter.line_segment([Pos2::new(c.x, c.y - 6.0), Pos2::new(c.x, c.y + 2.5)], s);
+    painter.line_segment([Pos2::new(c.x - 3.8, c.y - 1.0), Pos2::new(c.x, c.y + 2.8)], s);
+    painter.line_segment([Pos2::new(c.x + 3.8, c.y - 1.0), Pos2::new(c.x, c.y + 2.8)], s);
+    painter.line_segment([Pos2::new(c.x - 6.0, c.y + 6.0), Pos2::new(c.x + 6.0, c.y + 6.0)], s);
+}
+
 pub fn paint_icon_link(painter: &egui::Painter, c: Pos2, color: Color32) {
     let s = Stroke::new(1.6, color);
     painter.rect_stroke(

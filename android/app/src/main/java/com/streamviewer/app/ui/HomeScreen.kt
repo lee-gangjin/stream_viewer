@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -42,6 +43,8 @@ import kotlinx.coroutines.launch
 @Composable
 fun HomeScreen(
     api: ChzzkApi,
+    hasUpdate: Boolean,
+    onCheckUpdate: () -> Unit,
     onPlayLive: (String) -> Unit,
     onOpenChannel: (String) -> Unit,
 ) {
@@ -114,6 +117,13 @@ fun HomeScreen(
                     sort = LiveSort.LATEST
                     loadFeed(targetSort = LiveSort.LATEST)
                 }
+            }
+            IconButton(onClick = onCheckUpdate, modifier = Modifier.size(36.dp)) {
+                Icon(
+                    Icons.Rounded.SystemUpdate,
+                    contentDescription = "업데이트 확인",
+                    tint = if (hasUpdate) SvColors.Accent else SvColors.TextSecondary,
+                )
             }
             IconButton(onClick = { loadFeed() }, modifier = Modifier.size(36.dp)) {
                 Icon(Icons.Rounded.Refresh, contentDescription = "새로고침", tint = SvColors.TextSecondary)

@@ -9,9 +9,10 @@ use super::auth::NaverCookies;
 use crate::platforms::{PlatformKind, PlatformProvider};
 use super::models::{
     ApiResponse, CategoriesContent, CategorySummary, ChannelDetail, ChannelPageData,
-    ChannelVideosContent, ChatAccessTokenContent, EmojiItem, EmojiPacksContent,
-    FollowingLivesContent, LiveDetail, LivePlayback, LiveSummary, LivesContent, ResolvedStream,
-    SearchChannelsContent, SearchLivesContent, UserStatus, VideoSummary,
+    ChannelVideosContent, ChannelsFollowingsContent, ChatAccessTokenContent, EmojiItem,
+    EmojiPacksContent, FollowingLivesContent, LiveDetail, LivePlayback, LiveSummary, LivesContent,
+    ResolvedStream, ResolvedVod, SearchChannelsContent, SearchLivesContent, UserStatus,
+    VideoDetail, VideoSummary,
 };
 
 pub const CHZZK_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -89,13 +90,44 @@ impl ChzzkClient {
         self.get_api("https://comm-api.game.naver.com/nng_main/v1/user/getUserStatus")
     }
 
-    /// Fetch popular live broadcasts for home grid & sidebar.
-    pub fn fetch_popular_lives(&self, size: usize) -> Result<Vec<LiveSummary>> {
+    /// Fetch popular or latest live broadcasts for home grid & sidebar.
+    pub fn fetch_lives(&self, size: usize, sort_type: &str) -> Result<Vec<LiveSummary>> {
+        let sort = percent_encode(sort_type);
         let url = format!(
-            "https://api.chzzk.naver.com/service/v1/lives?size={size}&sortType=POPULAR"
+            "https://api.chzzk.naver.com/service/v1/lives?size={size}&sortType={sort}"
         );
         let content: LivesContent = self.get_api(&url)?;
         Ok(content.data)
+    }
+
+    /// Fetch popular live broadcasts for home grid & sidebar.
+    pub fn fetch_popular_lives(&self, size: usize) -> Result<Vec<LiveSummary>> {
+        self.fetch_lives(size, "POPULAR")
+    }
+
+    /// Fetch all followed channels (including offline channels for sidebar display).
+    pub fn fetch_following_channels(&self, size: usize) -> Result<Vec<ChannelDetail>> {
+        if !self.has_cookies() {
+            bail!("팔로우 목록을 보려면 로그인이 필요합니다.");
+        }
+        let url = format!(
+            "https://api.chzzk.naver.com/service/v1/channels/followings?page=0&size={size}&sortType=FOLLOW"
+        );
+        let content: ChannelsFollowingsContent = self.get_api(&url)?;
+        Ok(content
+            .following_list
+            .into_iter()
+            .filter_map(|item| {
+                let mut ch = item.channel?;
+                if ch.channel_id.is_none() {
+                    ch.channel_id = item.channel_id;
+                }
+                if ch.open_live.is_none() {
+                    ch.open_live = Some(item.live_info.is_some());
+                }
+                Some(ch)
+            })
+            .collect())
     }
 
     /// Fetch live broadcasts from channels the logged-in user follows.
@@ -126,11 +158,13 @@ impl ChzzkClient {
         category_type: &str,
         category_id: &str,
         size: usize,
+        sort_type: &str,
     ) -> Result<Vec<LiveSummary>> {
         let cat_type = percent_encode(category_type);
         let cat_id = percent_encode(category_id);
+        let sort = percent_encode(sort_type);
         let url = format!(
-            "https://api.chzzk.naver.com/service/v2/categories/{cat_type}/{cat_id}/lives?size={size}"
+            "https://api.chzzk.naver.com/service/v2/categories/{cat_type}/{cat_id}/lives?size={size}&sortType={sort}"
         );
         let content: LivesContent = self.get_api(&url)?;
         Ok(content.data)
@@ -178,19 +212,124 @@ impl ChzzkClient {
             None
         };
 
-        let vid_url = format!(
-            "https://api.chzzk.naver.com/service/v1/channels/{id}/videos?sortType=LATEST&pagingType=PAGE&page=0&size=12"
-        );
-        let videos: Vec<VideoSummary> = self
-            .get_api::<ChannelVideosContent>(&vid_url)
-            .map(|c| c.data)
-            .unwrap_or_default();
+        let (videos, videos_total_pages) = self
+            .fetch_channel_videos(&id, "LATEST", 0, 12)
+            .unwrap_or_else(|_| (Vec::new(), None));
 
         Ok(ChannelPageData {
             detail,
             live,
             videos,
+            videos_total_pages,
         })
+    }
+
+    /// Fetch paginated VODs for a channel (`LATEST` or `POPULAR`), returning `(items, total_pages)`.
+    pub fn fetch_channel_videos(
+        &self,
+        channel_id: &str,
+        sort_type: &str,
+        page: usize,
+        size: usize,
+    ) -> Result<(Vec<VideoSummary>, Option<u64>)> {
+        let id = parse_channel_id(channel_id)?;
+        let sort = percent_encode(sort_type);
+        let vid_url = format!(
+            "https://api.chzzk.naver.com/service/v1/channels/{id}/videos?sortType={sort}&pagingType=PAGE&page={page}&size={size}"
+        );
+        let content: ChannelVideosContent = self.get_api(&vid_url)?;
+        Ok((content.data, content.total_pages))
+    }
+
+    /// Resolve a VOD number or video URL into a playable HLS / MP4 stream URL.
+    pub fn resolve_vod_stream(
+        &self,
+        input: &str,
+        preferred_height: Option<i64>,
+    ) -> Result<ResolvedVod> {
+        let video_no = parse_video_no(input)?;
+        let url = format!("https://api.chzzk.naver.com/service/v3/videos/{video_no}");
+        let detail: VideoDetail = self.get_api(&url)?;
+
+        if detail.adult == Some(true) && !self.has_cookies() {
+            bail!("성인 인증이 필요한 VOD입니다. 상단에서 네이버 로그인 후 시청할 수 있습니다.");
+        }
+
+        let stream_url = if let Some(rewind_raw) = detail.live_rewind_playback_json.as_deref()
+            && let Ok(playback) = serde_json::from_str::<LivePlayback>(rewind_raw)
+            && let Some(path) = playback
+                .media
+                .into_iter()
+                .find(|m| m.protocol.as_deref() == Some("HLS") && m.path.is_some())
+                .and_then(|m| m.path)
+        {
+            path
+        } else if let (Some(video_id), Some(in_key)) = (
+            detail.video_id.as_deref().filter(|s| !s.is_empty()),
+            detail.in_key.as_deref().filter(|s| !s.is_empty()),
+        ) {
+            self.resolve_neonplayer_url(video_id, in_key, preferred_height)?
+        } else if detail.adult == Some(true) {
+            bail!("성인 인증이 완료되지 않았거나 재생 권한이 없는 VOD입니다.");
+        } else {
+            bail!("재생 가능한 VOD 스트림 주소를 찾지 못했습니다.");
+        };
+
+        let ch_id = detail
+            .channel
+            .as_ref()
+            .and_then(|c| c.channel_id.clone())
+            .unwrap_or_default();
+        let ch_name = detail
+            .channel
+            .as_ref()
+            .and_then(|c| c.channel_name.clone())
+            .unwrap_or_else(|| "알 수 없음".into());
+        let is_following = if !ch_id.is_empty() {
+            self.fetch_channel_following(&ch_id)
+        } else {
+            None
+        };
+
+        Ok(ResolvedVod {
+            video_no: detail.video_no.unwrap_or(video_no),
+            channel_id: ch_id,
+            channel_name: ch_name,
+            title: detail.video_title.unwrap_or_else(|| "제목 없음".into()),
+            category: detail.video_category_value.unwrap_or_default(),
+            read_count: detail.read_count.unwrap_or(0),
+            publish_date: detail.publish_date,
+            duration_secs: detail.duration.unwrap_or(0),
+            stream_url,
+            http_referer: Some("https://chzzk.naver.com/".to_string()),
+            http_origin: Some("https://chzzk.naver.com".to_string()),
+            http_cookie: None,
+            is_following,
+        })
+    }
+
+    /// Fetch neonplayer JSON playback manifest and extract a directly playable HLS `.m3u8` (or `.mp4`) URL.
+    fn resolve_neonplayer_url(
+        &self,
+        video_id: &str,
+        in_key: &str,
+        preferred_height: Option<i64>,
+    ) -> Result<String> {
+        let url = format!(
+            "https://apis.naver.com/neonplayer/vodplay/v2/playback/{}?key={}",
+            percent_encode(video_id),
+            percent_encode(in_key)
+        );
+        let manifest: serde_json::Value = self
+            .apply_common_headers(self.agent.get(&url))
+            .call()
+            .with_context(|| format!("Failed to request neonplayer manifest {url}"))?
+            .body_mut()
+            .read_json()
+            .with_context(|| format!("Failed to parse neonplayer JSON from {url}"))?;
+
+        pick_neonplayer_stream_url(&manifest, preferred_height)
+            .ok_or_else(|| anyhow!("neonplayer 매니페스트에서 재생 가능한 HLS/MP4 주소를 찾지 못했습니다."))
     }
 
     /// Check whether the current logged-in user follows the channel.
@@ -390,11 +529,40 @@ impl ChzzkClient {
     }
 }
 
+/// Returns true if the input looks like a chzzk video URL (`chzzk.naver.com/video/{no}`).
+pub fn looks_like_video_target(input: &str) -> bool {
+    let trimmed = input.trim();
+    trimmed.contains("chzzk.naver.com/video/")
+}
+
+/// Extract numeric video ID from a `chzzk.naver.com/video/{no}` URL or raw digits.
+pub fn parse_video_no(input: &str) -> Result<u64> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        bail!("VOD URL or ID is empty");
+    }
+    let without_query = trimmed.split(['?', '#']).next().unwrap_or(trimmed);
+    let segments: Vec<&str> = without_query
+        .trim_end_matches('/')
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .collect();
+    if let Some(num) = segments
+        .iter()
+        .rev()
+        .find_map(|s| s.parse::<u64>().ok())
+    {
+        return Ok(num);
+    }
+    bail!("유효한 치지직 VOD 번호를 찾지 못했습니다: {input}")
+}
+
 /// Returns true if the input looks like a chzzk URL or 32-char hex channel ID.
 pub fn looks_like_channel_target(input: &str) -> bool {
     let trimmed = input.trim();
-    trimmed.contains("chzzk.naver.com")
-        || (trimmed.len() == 32 && trimmed.chars().all(|c| c.is_ascii_hexdigit()))
+    !looks_like_video_target(trimmed)
+        && (trimmed.contains("chzzk.naver.com")
+            || (trimmed.len() == 32 && trimmed.chars().all(|c| c.is_ascii_hexdigit())))
 }
 
 /// Extract a 32-char channel ID from either a raw ID or a chzzk.naver.com URL.
@@ -453,6 +621,76 @@ impl PlatformProvider for ChzzkClient {
     }
 }
 
+fn pick_neonplayer_stream_url(
+    manifest: &serde_json::Value,
+    preferred_height: Option<i64>,
+) -> Option<String> {
+    let mut hls_candidates: Vec<(i64, u64, String)> = Vec::new();
+    let mut mp4_candidates: Vec<(i64, u64, String)> = Vec::new();
+
+    for period in manifest.get("period").and_then(|v| v.as_array())? {
+        let Some(sets) = period.get("adaptationSet").and_then(|v| v.as_array()) else {
+            continue;
+        };
+        for set in sets {
+            let mime = set.get("mimeType").and_then(|v| v.as_str()).unwrap_or("");
+            let Some(reps) = set.get("representation").and_then(|v| v.as_array()) else {
+                continue;
+            };
+            for rep in reps {
+                let height = rep
+                    .get("height")
+                    .and_then(|v| v.as_i64().or_else(|| v.as_str()?.parse().ok()))
+                    .unwrap_or(0);
+                let bw = rep
+                    .get("bandwidth")
+                    .and_then(|v| v.as_u64().or_else(|| v.as_str()?.parse().ok()))
+                    .unwrap_or(0);
+
+                if let Some(m3u) = rep
+                    .get("otherAttributes")
+                    .and_then(|o| o.get("m3u").or_else(|| o.get("{urn:naver:vod:2020}m3u")))
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                {
+                    hls_candidates.push((height, bw, m3u.to_string()));
+                }
+
+                if mime.contains("mp4")
+                    && let Some(mp4) = rep
+                        .get("baseURL")
+                        .and_then(|v| v.as_array())
+                        .and_then(|arr| arr.first())
+                        .and_then(|item| item.get("value"))
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty())
+                {
+                    mp4_candidates.push((height, bw, mp4.to_string()));
+                }
+            }
+        }
+    }
+
+    let select_best = |list: Vec<(i64, u64, String)>| -> Option<String> {
+        if list.is_empty() {
+            return None;
+        }
+        if let Some(target_h) = preferred_height
+            && let Some((_, _, url)) = list
+                .iter()
+                .filter(|(h, _, _)| *h > 0 && *h <= target_h)
+                .max_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)))
+        {
+            return Some(url.clone());
+        }
+        list.into_iter()
+            .max_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)))
+            .map(|(_, _, url)| url)
+    };
+
+    select_best(hls_candidates).or_else(|| select_best(mp4_candidates))
+}
+
 fn percent_encode(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for byte in input.as_bytes() {
@@ -469,7 +707,10 @@ fn percent_encode(input: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{looks_like_channel_target, parse_channel_id, percent_encode};
+    use super::{
+        looks_like_channel_target, looks_like_video_target, parse_channel_id, parse_video_no,
+        percent_encode, pick_neonplayer_stream_url,
+    };
     use crate::platforms::chzzk::models::{
         ApiResponse, CategoriesContent, ChannelDetail, ChannelVideosContent,
         ChatAccessTokenContent, EmojiPacksContent, FollowingLivesContent, LiveDetail, LivePlayback,
@@ -493,7 +734,57 @@ mod tests {
         assert!(looks_like_channel_target(id));
         assert!(looks_like_channel_target("https://chzzk.naver.com/live/abc"));
         assert!(!looks_like_channel_target("풍월량"));
+        assert!(!looks_like_channel_target("https://chzzk.naver.com/video/7663733"));
+        assert!(looks_like_video_target("https://chzzk.naver.com/video/7663733"));
+        assert_eq!(parse_video_no("https://chzzk.naver.com/video/7663733?changeSecond=12").unwrap(), 7663733);
         assert!(parse_channel_id("   ").is_err());
+    }
+
+    #[test]
+    fn picks_neonplayer_hls_and_mp4_variants() {
+        let sample = serde_json::json!({
+            "period": [{
+                "adaptationSet": [
+                    {
+                        "mimeType": "video/mp4",
+                        "representation": [
+                            { "height": 720, "bandwidth": 3000, "baseURL": [{ "value": "https://cdn/720.mp4" }] },
+                            { "height": 1080, "bandwidth": 8000, "baseURL": [{ "value": "https://cdn/1080.mp4" }] }
+                        ]
+                    },
+                    {
+                        "mimeType": "video/mp2t",
+                        "representation": [
+                            { "height": 720, "bandwidth": 3000, "otherAttributes": { "m3u": "https://cdn/720.m3u8" } },
+                            { "height": 1080, "bandwidth": 8000, "otherAttributes": { "m3u": "https://cdn/1080.m3u8" } }
+                        ]
+                    }
+                ]
+            }]
+        });
+        assert_eq!(
+            pick_neonplayer_stream_url(&sample, None).as_deref(),
+            Some("https://cdn/1080.m3u8")
+        );
+        assert_eq!(
+            pick_neonplayer_stream_url(&sample, Some(720)).as_deref(),
+            Some("https://cdn/720.m3u8")
+        );
+
+        let mp4_only = serde_json::json!({
+            "period": [{
+                "adaptationSet": [{
+                    "mimeType": "video/mp4",
+                    "representation": [
+                        { "height": 720, "bandwidth": 3000, "baseURL": [{ "value": "https://cdn/720.mp4" }] }
+                    ]
+                }]
+            }]
+        });
+        assert_eq!(
+            pick_neonplayer_stream_url(&mp4_only, None).as_deref(),
+            Some("https://cdn/720.mp4")
+        );
     }
 
     #[test]

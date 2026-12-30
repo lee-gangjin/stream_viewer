@@ -249,6 +249,11 @@ pub struct PlaybackState {
     pub video_h: i64,
     pub fps: f64,
     pub cache_duration: f64,
+    pub position_secs: f64,
+    pub duration_secs: f64,
+    pub speed: f64,
+    pub is_vod: bool,
+    pub audio_only: bool,
     pub tracks: Vec<VideoTrackInfo>,
     pub last_error: Option<String>,
     pub has_video: bool,
@@ -574,6 +579,9 @@ impl MpvPlayer {
             (10, "vid", MPV_FORMAT_STRING),
             (11, "container-fps", MPV_FORMAT_DOUBLE),
             (12, "video-params/fps", MPV_FORMAT_DOUBLE),
+            (13, "time-pos", MPV_FORMAT_DOUBLE),
+            (14, "duration", MPV_FORMAT_DOUBLE),
+            (15, "speed", MPV_FORMAT_DOUBLE),
         ] {
             let cprop = CString::new(prop)?;
             unsafe { (api.mpv_observe_property)(handle, id, cprop.as_ptr(), fmt) };
@@ -624,6 +632,7 @@ impl MpvPlayer {
 
         let state = Arc::new(Mutex::new(PlaybackState {
             volume: 80.0,
+            speed: 1.0,
             ..Default::default()
         }));
         let stop_flag = Arc::new(AtomicBool::new(false));
@@ -718,12 +727,25 @@ impl MpvPlayer {
         self.load_url_with_headers(url, Some("https://chzzk.naver.com/"), None, None)
     }
 
+    #[allow(dead_code)]
     pub fn load_url_with_headers(
         &self,
         url: &str,
         referer: Option<&str>,
         origin: Option<&str>,
         cookie: Option<&str>,
+    ) -> Result<()> {
+        self.load_url_with_mode(url, referer, origin, cookie, false, None)
+    }
+
+    pub fn load_url_with_mode(
+        &self,
+        url: &str,
+        referer: Option<&str>,
+        origin: Option<&str>,
+        cookie: Option<&str>,
+        is_vod: bool,
+        preferred_height: Option<i64>,
     ) -> Result<()> {
         let mut fields: Vec<String> = Vec::new();
         if let Some(r) = referer.filter(|s| !s.is_empty()) {
@@ -737,6 +759,26 @@ impl MpvPlayer {
         }
         self.set_property_str("http-header-fields", &fields.join(","));
 
+        if is_vod {
+            self.set_property_str("profile", "default");
+            self.set_property_str("demuxer-max-bytes", "32MiB");
+            self.set_property_str("demuxer-max-back-bytes", "8MiB");
+            self.set_property_str("cache-secs", "10");
+            self.set_property_str("demuxer-readahead-secs", "10");
+            self.set_property_str("demuxer-lavf-o", "");
+        } else {
+            self.set_property_str("profile", "low-latency");
+            self.set_property_str("demuxer-max-bytes", "4MiB");
+            self.set_property_str("demuxer-max-back-bytes", "1MiB");
+            self.set_property_str("cache-secs", "0.5");
+            self.set_property_str("demuxer-readahead-secs", "0.5");
+            self.set_property_str("demuxer-lavf-o", "fflags=+nobuffer,flags=+low_delay");
+        }
+
+        let audio_only = self.state.lock().audio_only;
+        self.set_property_str("vid", if audio_only { "no" } else { "auto" });
+        let _ = preferred_height;
+
         self.set_property_str("pause", "no");
         self.set_property_str("speed", "1.0");
         let cmd = CString::new("loadfile")?;
@@ -749,7 +791,75 @@ impl MpvPlayer {
         let mut st = self.state.lock();
         st.last_error = None;
         st.buffering = true;
+        st.is_vod = is_vod;
+        st.position_secs = 0.0;
+        st.duration_secs = 0.0;
+        st.speed = 1.0;
+        st.catchup_active = false;
         Ok(())
+    }
+
+    pub fn seek_absolute(&self, secs: f64) {
+        let clamped = secs.max(0.0);
+        if let (Ok(cmd), Ok(pos), Ok(mode)) = (
+            CString::new("seek"),
+            CString::new(format!("{clamped:.2}")),
+            CString::new("absolute"),
+        ) {
+            let args = [cmd.as_ptr(), pos.as_ptr(), mode.as_ptr(), std::ptr::null()];
+            unsafe { (self.api.mpv_command)(self.handle, args.as_ptr()) };
+        }
+    }
+
+    pub fn seek_relative(&self, delta_secs: f64) {
+        if let (Ok(cmd), Ok(pos), Ok(mode)) = (
+            CString::new("seek"),
+            CString::new(format!("{delta_secs:.2}")),
+            CString::new("relative"),
+        ) {
+            let args = [cmd.as_ptr(), pos.as_ptr(), mode.as_ptr(), std::ptr::null()];
+            unsafe { (self.api.mpv_command)(self.handle, args.as_ptr()) };
+        }
+    }
+
+    pub fn seek_live_edge(&self) {
+        if let (Ok(cmd), Ok(pos), Ok(mode)) = (
+            CString::new("seek"),
+            CString::new("100"),
+            CString::new("absolute-percent"),
+        ) {
+            let args = [cmd.as_ptr(), pos.as_ptr(), mode.as_ptr(), std::ptr::null()];
+            unsafe { (self.api.mpv_command)(self.handle, args.as_ptr()) };
+        }
+        self.set_property_str("pause", "no");
+    }
+
+    pub fn set_speed(&self, speed: f64) {
+        let clamped = speed.clamp(0.5, 2.0);
+        self.set_property_str("speed", &format!("{clamped:.2}"));
+        self.state.lock().speed = clamped;
+    }
+
+    pub fn set_audio_only(&self, enabled: bool) {
+        self.state.lock().audio_only = enabled;
+        self.set_property_str("vid", if enabled { "no" } else { "auto" });
+    }
+
+    pub fn apply_preferred_height(&self, preferred_height: Option<i64>) {
+        if self.state.lock().audio_only {
+            return;
+        }
+        let Some(target_h) = preferred_height else {
+            return;
+        };
+        let tracks = self.state.lock().tracks.clone();
+        if let Some(best) = tracks
+            .iter()
+            .filter(|t| t.height > 0 && t.height <= target_h)
+            .max_by(|a, b| a.height.cmp(&b.height).then_with(|| a.fps.total_cmp(&b.fps)))
+        {
+            self.select_video_track(Some(best.id));
+        }
     }
 
     pub fn stop(&self) {
@@ -929,7 +1039,7 @@ fn refresh_observed_state(
                 let speed_cmd: Option<&str> = {
                     let mut st = state.lock();
                     st.cache_duration = v;
-                    if st.has_video && !st.paused {
+                    if !st.is_vod && st.has_video && !st.paused {
                         if v > 1.2 && !st.catchup_active {
                             st.catchup_active = true;
                             Some("1.06")
@@ -972,6 +1082,21 @@ fn refresh_observed_state(
                 && v > 0.5
             {
                 state.lock().fps = v;
+            }
+        }
+        13 => {
+            if let Some(v) = get_prop_f64(api, h, "time-pos") {
+                state.lock().position_secs = v.max(0.0);
+            }
+        }
+        14 => {
+            if let Some(v) = get_prop_f64(api, h, "duration") {
+                state.lock().duration_secs = v.max(0.0);
+            }
+        }
+        15 => {
+            if let Some(v) = get_prop_f64(api, h, "speed") {
+                state.lock().speed = v;
             }
         }
         _ => {}

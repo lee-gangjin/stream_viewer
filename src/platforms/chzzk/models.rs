@@ -216,9 +216,28 @@ pub struct FollowingState {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ChannelsFollowingsContent {
+    #[serde(default)]
+    pub following_list: Vec<FollowingChannelItem>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FollowingChannelItem {
+    pub channel_id: Option<String>,
+    pub channel: Option<ChannelDetail>,
+    pub live_info: Option<LiveInfoPayload>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ChannelVideosContent {
     #[serde(default)]
     pub data: Vec<VideoSummary>,
+    #[serde(default)]
+    pub total_count: Option<u64>,
+    #[serde(default)]
+    pub total_pages: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -237,6 +256,7 @@ pub struct ChannelPageData {
     pub detail: ChannelDetail,
     pub live: Option<LiveDetail>,
     pub videos: Vec<VideoSummary>,
+    pub videos_total_pages: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -289,6 +309,101 @@ pub struct EncodingTrack {
     pub video_frame_rate: Option<String>,
     pub video_bit_rate: Option<u64>,
     pub audio_only: Option<bool>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoDetail {
+    pub video_no: Option<u64>,
+    pub video_id: Option<String>,
+    pub video_title: Option<String>,
+    pub in_key: Option<String>,
+    pub duration: Option<u64>,
+    pub read_count: Option<u64>,
+    pub publish_date: Option<String>,
+    pub video_category_value: Option<String>,
+    pub adult: Option<bool>,
+    pub vod_status: Option<String>,
+    pub live_rewind_playback_json: Option<String>,
+    pub channel: Option<ChannelSummary>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ResolvedVod {
+    pub video_no: u64,
+    pub channel_id: String,
+    pub channel_name: String,
+    pub title: String,
+    pub category: String,
+    pub read_count: u64,
+    pub publish_date: Option<String>,
+    pub duration_secs: u64,
+    pub stream_url: String,
+    pub http_referer: Option<String>,
+    pub http_origin: Option<String>,
+    pub http_cookie: Option<String>,
+    pub is_following: Option<bool>,
+}
+
+#[derive(Debug, Clone)]
+pub enum ResolvedMedia {
+    Live(ResolvedStream),
+    Vod(ResolvedVod),
+}
+
+impl ResolvedMedia {
+    pub fn channel_id(&self) -> &str {
+        match self {
+            Self::Live(s) => &s.channel_id,
+            Self::Vod(v) => &v.channel_id,
+        }
+    }
+
+    pub fn channel_name(&self) -> &str {
+        match self {
+            Self::Live(s) => &s.channel_name,
+            Self::Vod(v) => &v.channel_name,
+        }
+    }
+
+    pub fn title(&self) -> &str {
+        match self {
+            Self::Live(s) => &s.live_title,
+            Self::Vod(v) => &v.title,
+        }
+    }
+
+    pub fn category(&self) -> &str {
+        match self {
+            Self::Live(s) => &s.category,
+            Self::Vod(v) => &v.category,
+        }
+    }
+
+    pub fn is_vod(&self) -> bool {
+        matches!(self, Self::Vod(_))
+    }
+
+    pub fn is_following(&self) -> Option<bool> {
+        match self {
+            Self::Live(s) => s.is_following,
+            Self::Vod(v) => v.is_following,
+        }
+    }
+
+    pub fn set_is_following(&mut self, val: Option<bool>) {
+        match self {
+            Self::Live(s) => s.is_following = val,
+            Self::Vod(v) => v.is_following = val,
+        }
+    }
+
+    pub fn web_url(&self) -> String {
+        match self {
+            Self::Live(s) => format!("https://chzzk.naver.com/live/{}", s.channel_id),
+            Self::Vod(v) => format!("https://chzzk.naver.com/video/{}", v.video_no),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

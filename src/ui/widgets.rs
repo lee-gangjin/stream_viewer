@@ -580,23 +580,6 @@ pub fn paint_icon_refresh(painter: &egui::Painter, c: Pos2, color: Color32) {
     }
 }
 
-pub fn paint_icon_sidebar(painter: &egui::Painter, c: Pos2, open: bool, color: Color32) {
-    let rect = Rect::from_center_size(c, Vec2::new(15.0, 12.0));
-    painter.rect_stroke(rect, CornerRadius::same(2), Stroke::new(1.5, color), StrokeKind::Inside);
-    let div_x = rect.left() + 5.0;
-    painter.line_segment(
-        [Pos2::new(div_x, rect.top() + 1.0), Pos2::new(div_x, rect.bottom() - 1.0)],
-        Stroke::new(1.4, color),
-    );
-    if open {
-        let fill = Rect::from_min_max(
-            Pos2::new(rect.left() + 1.5, rect.top() + 1.5),
-            Pos2::new(div_x - 1.0, rect.bottom() - 1.5),
-        );
-        painter.rect_filled(fill, CornerRadius::ZERO, color);
-    }
-}
-
 pub fn paint_icon_play_pause(painter: &egui::Painter, c: Pos2, paused: bool, color: Color32) {
     if paused {
         painter.add(Shape::convex_polygon(
@@ -757,6 +740,95 @@ pub fn paint_icon_pin(painter: &egui::Painter, c: Pos2, pinned: bool, color: Col
             Stroke::new(1.7, color),
         );
     }
+}
+
+pub fn paint_icon_menu(painter: &egui::Painter, c: Pos2, color: Color32) {
+    let s = Stroke::new(1.7, color);
+    for dy in [-5.0, 0.0, 5.0] {
+        painter.line_segment([Pos2::new(c.x - 7.0, c.y + dy), Pos2::new(c.x + 7.0, c.y + dy)], s);
+    }
+}
+
+pub fn paint_icon_gear(painter: &egui::Painter, c: Pos2, color: Color32) {
+    let s = Stroke::new(1.5, color);
+    painter.circle_stroke(c, 3.0, s);
+    painter.circle_stroke(c, 6.0, Stroke::new(1.2, with_alpha(color, 0.65)));
+    for i in 0..8 {
+        let ang = i as f32 * std::f32::consts::FRAC_PI_4;
+        let inner = Pos2::new(c.x + ang.cos() * 5.2, c.y + ang.sin() * 5.2);
+        let outer = Pos2::new(c.x + ang.cos() * 7.6, c.y + ang.sin() * 7.6);
+        painter.line_segment([inner, outer], Stroke::new(1.9, color));
+    }
+}
+
+pub fn paint_icon_theater(painter: &egui::Painter, c: Pos2, active: bool, color: Color32) {
+    let rect = Rect::from_center_size(c, Vec2::new(15.0, 10.5));
+    let stroke_col = if active { ACCENT } else { color };
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(2),
+        Stroke::new(1.6, stroke_col),
+        StrokeKind::Inside,
+    );
+    if active {
+        painter.rect_filled(rect.shrink(3.0), CornerRadius::same(1), with_alpha(ACCENT, 0.35));
+    } else {
+        let split_x = rect.right() - 4.0;
+        painter.line_segment(
+            [Pos2::new(split_x, rect.top() + 1.0), Pos2::new(split_x, rect.bottom() - 1.0)],
+            Stroke::new(1.2, stroke_col),
+        );
+    }
+}
+
+pub fn paint_icon_link(painter: &egui::Painter, c: Pos2, color: Color32) {
+    let s = Stroke::new(1.6, color);
+    painter.rect_stroke(
+        Rect::from_center_size(Pos2::new(c.x - 3.2, c.y + 1.2), Vec2::new(7.4, 4.6)),
+        CornerRadius::same(2),
+        s,
+        StrokeKind::Inside,
+    );
+    painter.rect_stroke(
+        Rect::from_center_size(Pos2::new(c.x + 3.2, c.y - 1.2), Vec2::new(7.4, 4.6)),
+        CornerRadius::same(2),
+        s,
+        StrokeKind::Inside,
+    );
+}
+
+pub fn paint_icon_chevron(painter: &egui::Painter, c: Pos2, expanded: bool, color: Color32) {
+    let s = Stroke::new(1.7, color);
+    if expanded {
+        // Pointing up (^) when expanded — matches CHZZK sidebar
+        painter.line_segment([Pos2::new(c.x - 4.5, c.y + 2.0), Pos2::new(c.x, c.y - 2.5)], s);
+        painter.line_segment([Pos2::new(c.x, c.y - 2.5), Pos2::new(c.x + 4.5, c.y + 2.0)], s);
+    } else {
+        // Pointing down (v) when collapsed
+        painter.line_segment([Pos2::new(c.x - 4.5, c.y - 2.0), Pos2::new(c.x, c.y + 2.5)], s);
+        painter.line_segment([Pos2::new(c.x, c.y + 2.5), Pos2::new(c.x + 4.5, c.y - 2.0)], s);
+    }
+}
+
+pub fn paint_icon_skip(painter: &egui::Painter, c: Pos2, forward: bool, color: Color32) {
+    let dir = if forward { 1.0 } else { -1.0 };
+    let pts = vec![
+        Pos2::new(c.x - 3.5 * dir, c.y - 5.0),
+        Pos2::new(c.x + 3.5 * dir, c.y),
+        Pos2::new(c.x - 3.5 * dir, c.y + 5.0),
+    ];
+    painter.add(Shape::convex_polygon(pts, color, Stroke::NONE));
+    painter.line_segment(
+        [Pos2::new(c.x + 4.5 * dir, c.y - 4.5), Pos2::new(c.x + 4.5 * dir, c.y + 4.5)],
+        Stroke::new(1.6, color),
+    );
+}
+
+pub fn paint_verified_mark(painter: &egui::Painter, c: Pos2) {
+    painter.circle_filled(c, 5.5, ACCENT);
+    let s = Stroke::new(1.4, BG_APP);
+    painter.line_segment([Pos2::new(c.x - 2.6, c.y + 0.1), Pos2::new(c.x - 0.6, c.y + 2.1)], s);
+    painter.line_segment([Pos2::new(c.x - 0.6, c.y + 2.1), Pos2::new(c.x + 2.8, c.y - 1.9)], s);
 }
 
 // ============================================================================
@@ -1060,7 +1132,7 @@ pub fn render_live_card(
             );
         }
 
-        // Top-left LIVE badge + optional uptime pill + optional 19 badge at top-right
+        // Top-left combined CHZZK-style LIVE | viewer badge + optional uptime pill
         let live_rect = paint_badge(
             ui.painter(),
             Pos2::new(thumb_rect.left() + SPACE_2, thumb_rect.top() + SPACE_2),
@@ -1072,19 +1144,38 @@ pub fn render_live_card(
             20.0,
             RADIUS_BADGE,
         );
+        let viewer_rect = paint_badge(
+            ui.painter(),
+            Pos2::new(live_rect.right() + SPACE_1, thumb_rect.top() + SPACE_2),
+            &format_viewers(viewers),
+            font(FONT_META),
+            bg_overlay(),
+            TEXT_PRIMARY,
+            6.0,
+            20.0,
+            RADIUS_BADGE,
+        );
 
         if let Some(uptime) = live.open_date.as_deref().and_then(format_uptime_short) {
-            paint_badge(
-                ui.painter(),
-                Pos2::new(live_rect.right() + SPACE_1, thumb_rect.top() + SPACE_2),
-                &uptime,
-                font(FONT_META),
-                bg_overlay(),
-                TEXT_PRIMARY,
-                6.0,
-                20.0,
-                RADIUS_BADGE,
-            );
+            let right_limit = if adult {
+                thumb_rect.right() - SPACE_2 - measure_badge_width(ui, "19", bold_font(FONT_META), 5.0) - SPACE_1
+            } else {
+                thumb_rect.right() - SPACE_2
+            };
+            let up_w = measure_badge_width(ui, &uptime, font(FONT_META), 6.0);
+            if viewer_rect.right() + SPACE_1 + up_w <= right_limit {
+                paint_badge(
+                    ui.painter(),
+                    Pos2::new(viewer_rect.right() + SPACE_1, thumb_rect.top() + SPACE_2),
+                    &uptime,
+                    font(FONT_META),
+                    bg_overlay(),
+                    TEXT_SECONDARY,
+                    6.0,
+                    20.0,
+                    RADIUS_BADGE,
+                );
+            }
         }
 
         if adult {
@@ -1100,19 +1191,6 @@ pub fn render_live_card(
                 RADIUS_BADGE,
             );
         }
-
-        // Bottom-left viewer pill over gradient scrim (Galley-measured width!)
-        paint_badge(
-            ui.painter(),
-            Pos2::new(thumb_rect.left() + SPACE_2, thumb_rect.bottom() - 28.0),
-            &format!("{} 시청", format_viewers(viewers)),
-            font(FONT_META),
-            bg_overlay(),
-            TEXT_PRIMARY,
-            7.0,
-            20.0,
-            RADIUS_BADGE,
-        );
 
         if thumb_resp.clicked() {
             card_clicked = true;
@@ -1189,12 +1267,19 @@ pub fn render_live_card(
             ..Default::default()
         };
         let name_galley = ui.painter().layout_job(name_job);
+        let name_w_drawn = name_galley.size().x;
         ui.painter().galley(name_rect.min, name_galley, name_col);
+        if ch.verified_mark == Some(true) && name_w_drawn + 16.0 < text_w {
+            paint_verified_mark(
+                ui.painter(),
+                Pos2::new(name_rect.left() + name_w_drawn + 9.0, name_rect.center().y),
+            );
+        }
         if name_resp.clicked() {
             channel_clicked = true;
         }
 
-        // Category line (12.0px, TEXT_MUTED)
+        // Category line (12.0px, mint ACCENT matching real CHZZK)
         if !cat.is_empty() {
             let cat_rect = Rect::from_min_size(
                 Pos2::new(text_x, name_rect.bottom() + 1.0),
@@ -1203,8 +1288,8 @@ pub fn render_live_card(
             let mut cat_job = LayoutJob::single_section(
                 cat.to_owned(),
                 TextFormat {
-                    font_id: font(FONT_META),
-                    color: TEXT_MUTED,
+                    font_id: bold_font(FONT_META),
+                    color: with_alpha(ACCENT, 0.90),
                     ..Default::default()
                 },
             );
@@ -1215,13 +1300,222 @@ pub fn render_live_card(
                 ..Default::default()
             };
             let cat_galley = ui.painter().layout_job(cat_job);
-            ui.painter().galley(cat_rect.min, cat_galley, TEXT_MUTED);
+            ui.painter().galley(cat_rect.min, cat_galley, ACCENT);
         }
     });
 
     if channel_clicked {
         Some(CardAction::OpenChannel(ch_id.clone()))
     } else if card_clicked {
+        Some(CardAction::Play(ch_id.clone()))
+    } else {
+        None
+    }
+}
+
+/// Renders a CHZZK-style Home Bento card with info overlaid on the bottom scrim.
+#[allow(clippy::too_many_arguments)]
+pub fn render_hero_bento_card(
+    ui: &mut egui::Ui,
+    live: &LiveSummary,
+    rect: Rect,
+    is_large: bool,
+    current_channel_id: Option<&str>,
+    thumbs: &mut ThumbnailCache,
+    ctx: &egui::Context,
+) -> Option<CardAction> {
+    let ch = live.channel.as_ref()?;
+    let ch_id = ch.channel_id.as_ref()?;
+    let ch_name = ch.channel_name.as_deref().unwrap_or("Unknown");
+    let title = live.live_title.as_deref().unwrap_or("제목 없음");
+    let cat = live.live_category_value.as_deref().unwrap_or("");
+    let viewers = live.concurrent_user_count.unwrap_or(0);
+    let adult = live.adult == Some(true);
+    let is_active = current_channel_id == Some(ch_id.as_str());
+
+    let card_id = ui.make_persistent_id(("hero_bento", ch_id));
+    let thumb_resp = ui
+        .interact(rect, card_id.with("thumb"), Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand);
+    let hover_t = ctx.animate_bool(card_id.with("hov"), ui.rect_contains_pointer(rect));
+
+    let thumb_size = if is_large { 720 } else { 480 };
+    if let Some(url) = live.thumbnail_url(thumb_size)
+        && let Some(tex) = thumbs.get_or_request(&url, ctx)
+    {
+        egui::Image::new(tex)
+            .fit_to_exact_size(rect.size())
+            .corner_radius(CornerRadius::same(RADIUS_CARD))
+            .paint_at(ui, rect);
+    } else {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(RADIUS_CARD), BG_SURFACE);
+    }
+
+    if hover_t > 0.01 {
+        ui.painter().rect_filled(
+            rect,
+            CornerRadius::same(RADIUS_CARD),
+            with_alpha(Color32::WHITE, 0.05 * hover_t),
+        );
+    }
+    paint_bottom_scrim(
+        ui.painter(),
+        rect,
+        if is_large { 104.0 } else { 82.0 },
+        RADIUS_CARD as f32,
+        228,
+    );
+
+    if is_active || hover_t > 0.01 {
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(RADIUS_CARD),
+            Stroke::new(1.5, with_alpha(ACCENT, if is_active { 1.0 } else { hover_t * 0.9 })),
+            StrokeKind::Inside,
+        );
+    }
+
+    let live_rect = paint_badge(
+        ui.painter(),
+        Pos2::new(rect.left() + SPACE_2, rect.top() + SPACE_2),
+        "LIVE",
+        bold_font(FONT_META),
+        LIVE_RED,
+        Color32::WHITE,
+        6.0,
+        20.0,
+        RADIUS_BADGE,
+    );
+    let v_rect = paint_badge(
+        ui.painter(),
+        Pos2::new(live_rect.right() + SPACE_1, rect.top() + SPACE_2),
+        &format_viewers(viewers),
+        font(FONT_META),
+        bg_overlay(),
+        TEXT_PRIMARY,
+        6.0,
+        20.0,
+        RADIUS_BADGE,
+    );
+    if (is_large || rect.width() >= 300.0)
+        && let Some(uptime) = live.open_date.as_deref().and_then(format_uptime_short)
+    {
+        let right_limit = if adult {
+            rect.right() - SPACE_2 - measure_badge_width(ui, "19", bold_font(FONT_META), 5.0) - SPACE_1
+        } else {
+            rect.right() - SPACE_2
+        };
+        let up_w = measure_badge_width(ui, &uptime, font(FONT_META), 6.0);
+        if v_rect.right() + SPACE_1 + up_w <= right_limit {
+            paint_badge(
+                ui.painter(),
+                Pos2::new(v_rect.right() + SPACE_1, rect.top() + SPACE_2),
+                &uptime,
+                font(FONT_META),
+                bg_overlay(),
+                TEXT_SECONDARY,
+                6.0,
+                20.0,
+                RADIUS_BADGE,
+            );
+        }
+    }
+    if adult {
+        paint_badge_right_aligned(
+            ui.painter(),
+            Pos2::new(rect.right() - SPACE_2, rect.top() + SPACE_2),
+            "19",
+            bold_font(FONT_META),
+            with_alpha(LIVE_RED, 0.92),
+            Color32::WHITE,
+            5.0,
+            20.0,
+            RADIUS_BADGE,
+        );
+    }
+
+    // Bottom overlay metadata: circular avatar + title + streamer name + mint category
+    let av_sz = if is_large { 40.0 } else { 32.0 };
+    let pad = if is_large { 14.0 } else { 10.0 };
+    let av_rect = Rect::from_min_size(
+        Pos2::new(rect.left() + pad, rect.bottom() - pad - av_sz),
+        Vec2::splat(av_sz),
+    );
+    let av_resp = ui
+        .interact(av_rect, card_id.with("av"), Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand);
+    paint_circular_avatar(
+        ui,
+        av_rect,
+        ch.channel_image_url.as_deref(),
+        ch_name,
+        thumbs,
+        ctx,
+        av_resp.hovered().then(|| Stroke::new(1.5, ACCENT)),
+    );
+
+    let text_x = av_rect.right() + SPACE_2;
+    let text_w = (rect.right() - pad - text_x).max(40.0);
+    let title_font = if is_large { 16.0 } else { FONT_CARD_TITLE };
+    let mut title_job = LayoutJob::single_section(
+        title.to_owned(),
+        TextFormat {
+            font_id: bold_font(title_font),
+            color: TEXT_PRIMARY,
+            ..Default::default()
+        },
+    );
+    title_job.wrap = TextWrapping {
+        max_width: text_w,
+        max_rows: 1,
+        overflow_character: Some('…'),
+        ..Default::default()
+    };
+    let title_galley = ui.painter().layout_job(title_job);
+    ui.painter().galley(
+        Pos2::new(text_x, av_rect.top() + if is_large { 1.0 } else { -1.0 }),
+        title_galley,
+        TEXT_PRIMARY,
+    );
+
+    let sub_y = av_rect.bottom() - 16.0;
+    let name_galley = ui.painter().layout_no_wrap(
+        ch_name.to_owned(),
+        font(FONT_META),
+        TEXT_SECONDARY,
+    );
+    let name_w = name_galley.size().x.min(text_w * 0.6);
+    ui.painter()
+        .with_clip_rect(Rect::from_min_size(Pos2::new(text_x, sub_y), Vec2::new(name_w, 16.0)))
+        .galley(Pos2::new(text_x, sub_y), name_galley, TEXT_SECONDARY);
+    let mut cx = text_x + name_w + 5.0;
+    if ch.verified_mark == Some(true) && cx + 12.0 < rect.right() - pad {
+        paint_verified_mark(ui.painter(), Pos2::new(cx + 4.0, sub_y + 7.5));
+        cx += 13.0;
+    }
+    if !cat.is_empty() && cx + 30.0 < rect.right() - pad {
+        let mut cat_job = LayoutJob::single_section(
+            format!("·  {cat}"),
+            TextFormat {
+                font_id: bold_font(FONT_META),
+                color: ACCENT,
+                ..Default::default()
+            },
+        );
+        cat_job.wrap = TextWrapping {
+            max_width: (rect.right() - pad - cx).max(20.0),
+            max_rows: 1,
+            overflow_character: Some('…'),
+            ..Default::default()
+        };
+        let cat_galley = ui.painter().layout_job(cat_job);
+        ui.painter().galley(Pos2::new(cx, sub_y), cat_galley, ACCENT);
+    }
+
+    if av_resp.clicked() {
+        Some(CardAction::OpenChannel(ch_id.clone()))
+    } else if thumb_resp.clicked() {
         Some(CardAction::Play(ch_id.clone()))
     } else {
         None

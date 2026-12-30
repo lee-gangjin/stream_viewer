@@ -7,13 +7,13 @@ use eframe::egui::{
 };
 
 // ============================================================================
-// Color Palette (UI_GUIDELINES.md §3.1)
+// Color Palette (Matched to real CHZZK dark charcoal web theme)
 // ============================================================================
 
-pub const BG_APP: Color32 = Color32::from_rgb(12, 14, 18); // #0C0E12
-pub const BG_PANEL: Color32 = Color32::from_rgb(18, 21, 27); // #12151B
-pub const BG_SURFACE: Color32 = Color32::from_rgb(24, 28, 36); // #181C24
-pub const BG_HOVER: Color32 = Color32::from_rgb(34, 39, 51); // #222733
+pub const BG_APP: Color32 = Color32::from_rgb(20, 21, 23); // #141517
+pub const BG_PANEL: Color32 = Color32::from_rgb(20, 21, 23); // #141517
+pub const BG_SURFACE: Color32 = Color32::from_rgb(33, 34, 36); // #212224
+pub const BG_HOVER: Color32 = Color32::from_rgb(46, 48, 51); // #2E3033
 #[inline]
 pub fn scrim_color(alpha: u8) -> Color32 {
     Color32::from_rgba_unmultiplied(SCRIM_RGB.0, SCRIM_RGB.1, SCRIM_RGB.2, alpha)
@@ -24,18 +24,18 @@ pub fn bg_overlay() -> Color32 {
 }
 #[inline]
 pub fn border_hairline() -> Color32 {
-    Color32::from_rgba_unmultiplied(255, 255, 255, 18)
+    Color32::from_rgba_unmultiplied(255, 255, 255, 20)
 }
 
-pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(242, 244, 248); // #F2F4F8
-pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(164, 172, 185); // #A4ACB9
-pub const TEXT_MUTED: Color32 = Color32::from_rgb(110, 118, 133); // #6E7685
+pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(238, 240, 242); // #EEF0F2
+pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(165, 169, 175); // #A5A9AF
+pub const TEXT_MUTED: Color32 = Color32::from_rgb(112, 117, 124); // #70757C
 
 pub const ACCENT: Color32 = Color32::from_rgb(0, 255, 163); // #00FFA3
-pub const LIVE_RED: Color32 = Color32::from_rgb(255, 59, 78); // #FF3B4E
+pub const LIVE_RED: Color32 = Color32::from_rgb(224, 32, 32); // #E02020
 pub const DANGER: Color32 = Color32::from_rgb(255, 92, 108); // #FF5C6C
 pub const WARNING: Color32 = Color32::from_rgb(250, 204, 128); // #FACC80
-pub const SCRIM_RGB: (u8, u8, u8) = (10, 12, 16);
+pub const SCRIM_RGB: (u8, u8, u8) = (12, 13, 15);
 
 #[inline]
 pub fn accent_soft() -> Color32 {
@@ -78,8 +78,9 @@ pub const RADIUS_CONTROL: u8 = 8;
 pub const RADIUS_CARD: u8 = 10;
 pub const RADIUS_CARD_LG: u8 = 12;
 
-pub const TOP_BAR_HEIGHT: f32 = 54.0;
-pub const SIDEBAR_WIDTH: f32 = 256.0;
+pub const TOP_BAR_HEIGHT: f32 = 58.0;
+pub const SIDEBAR_WIDTH: f32 = 240.0;
+pub const SIDEBAR_MINI_WIDTH: f32 = 64.0;
 
 // ============================================================================
 // Font & Color Helpers
@@ -256,6 +257,17 @@ pub fn format_duration(total_secs: u64) -> String {
         format!("{h}:{m:02}:{s:02}")
     } else {
         format!("{m}:{s:02}")
+    }
+}
+
+pub fn format_time_clock(total_secs: u64) -> String {
+    let h = total_secs / 3600;
+    let m = (total_secs % 3600) / 60;
+    let s = total_secs % 60;
+    if h > 0 {
+        format!("{h:02}:{m:02}:{s:02}")
+    } else {
+        format!("{m:02}:{s:02}")
     }
 }
 

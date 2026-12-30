@@ -16,7 +16,7 @@ use tungstenite::client::IntoClientRequest;
 use crate::platforms::PlatformKind;
 use crate::platforms::chat_types::{
     ChatCommand, ChatConnectionState, ChatEvent, ChatMessage, ChatMessageKind, ChatSession,
-    default_nickname_color, parse_chat_segments,
+    current_kst_hhmm, default_nickname_color, parse_chat_segments,
 };
 
 use super::api::{CHZZK_USER_AGENT, ChzzkClient};
@@ -575,6 +575,7 @@ fn parse_single_message(
         badges,
         segments,
         raw_text,
+        timestamp: current_kst_hhmm(),
     })
 }
 
@@ -691,6 +692,7 @@ mod tests {
                 badges: Vec::new(),
                 segments: Vec::new(),
                 raw_text: "m".into(),
+                timestamp: "12:00".into(),
             });
         }
         assert_eq!(q.len(), MAX_CHAT_MESSAGES);

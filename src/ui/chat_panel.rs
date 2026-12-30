@@ -12,11 +12,12 @@ use super::StreamViewerApp;
 use super::theme::{
     ACCENT, BG_HOVER, BG_PANEL, BG_SURFACE, FONT_BODY, FONT_META, LIVE_RED, RADIUS_BADGE,
     RADIUS_CARD, RADIUS_CONTROL, SPACE_1, SPACE_2, SPACE_3, TEXT_MUTED, TEXT_PRIMARY,
-    TEXT_SECONDARY, WARNING, accent_soft, bold_font, border_hairline, font, format_viewers,
-    lerp_color, with_alpha,
+    TEXT_SECONDARY, WARNING, accent_soft, bg_overlay, bold_font, border_hairline, font,
+    format_viewers, lerp_color, with_alpha,
 };
 use super::widgets::{
-    PillStyle, allocate_badge, error_banner, icon_button, paint_icon_close, pill_button_sized,
+    PillStyle, allocate_badge, error_banner, icon_button, paint_icon_close, paint_icon_gear,
+    pill_button_sized,
 };
 
 impl StreamViewerApp {
@@ -43,7 +44,7 @@ impl StreamViewerApp {
                     .show(ui, |ui| {
                         ui.horizontal_centered(|ui| {
                             ui.label(
-                                egui::RichText::new("실시간 채팅")
+                                egui::RichText::new("채팅")
                                     .font(bold_font(15.0))
                                     .color(TEXT_PRIMARY),
                             );
@@ -90,6 +91,7 @@ impl StreamViewerApp {
                             }
 
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.spacing_mut().item_spacing.x = SPACE_1;
                                 if icon_button(
                                     ui,
                                     ui.make_persistent_id("chat_close_btn"),
@@ -103,6 +105,61 @@ impl StreamViewerApp {
                                 {
                                     close_chat = true;
                                 }
+
+                                // Chat display settings gear popup
+                                let gear_resp = icon_button(
+                                    ui,
+                                    ui.make_persistent_id("chat_settings_btn"),
+                                    Vec2::splat(28.0),
+                                    true,
+                                    None,
+                                    paint_icon_gear,
+                                )
+                                .on_hover_text("채팅 설정");
+
+                                egui::Popup::menu(&gear_resp)
+                                    .align(RectAlign::BOTTOM)
+                                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                                    .frame(
+                                        egui::Frame::new()
+                                            .fill(BG_PANEL)
+                                            .stroke(Stroke::new(1.0, border_hairline()))
+                                            .corner_radius(CornerRadius::same(RADIUS_CARD))
+                                            .inner_margin(Margin::same(10)),
+                                    )
+                                    .show(|ui| {
+                                        ui.set_min_width(180.0);
+                                        ui.label(
+                                            egui::RichText::new("채팅 표시 설정")
+                                                .font(bold_font(FONT_META))
+                                                .color(TEXT_SECONDARY),
+                                        );
+                                        ui.add_space(SPACE_2);
+                                        if setting_toggle_row(
+                                            ui,
+                                            "chat_opt_large",
+                                            "글자 크기 크게",
+                                            self.chat_font_large,
+                                        ) {
+                                            self.chat_font_large = !self.chat_font_large;
+                                        }
+                                        if setting_toggle_row(
+                                            ui,
+                                            "chat_opt_time",
+                                            "타임스탬프 표시",
+                                            self.chat_show_timestamps,
+                                        ) {
+                                            self.chat_show_timestamps = !self.chat_show_timestamps;
+                                        }
+                                        if setting_toggle_row(
+                                            ui,
+                                            "chat_opt_don",
+                                            "치즈 후원 메시지 표시",
+                                            self.chat_show_donations,
+                                        ) {
+                                            self.chat_show_donations = !self.chat_show_donations;
+                                        }
+                                    });
                             });
                         });
                     });
@@ -132,7 +189,7 @@ impl StreamViewerApp {
                     return;
                 }
 
-                // Pinned notice banner (auto-sized top panel inside chat)
+                // Pinned notice banner
                 let pinned_notice = self
                     .chat_session
                     .as_ref()
@@ -199,7 +256,7 @@ impl StreamViewerApp {
                     }
                 }
 
-                // Bottom composer + dynamic send error banner (auto-sized, never clips!)
+                // Bottom composer + dynamic send error banner
                 let logged_in = self.is_logged_in();
                 let login_busy = self.login_in_progress;
                 let send_error = self
@@ -378,6 +435,11 @@ impl StreamViewerApp {
 
                             let te_rect = in_rect.shrink2(Vec2::new(SPACE_2, 5.0));
                             let mut enter_submit = false;
+                            let ime_composing = ctx.input(|i| {
+                                i.events.iter().any(|e| {
+                                    matches!(e, egui::Event::Ime(egui::ImeEvent::Preedit { text: s, .. }) if !s.is_empty())
+                                })
+                            });
                             ui.scope_builder(egui::UiBuilder::new().max_rect(te_rect), |ui| {
                                 let resp = ui.add(
                                     egui::TextEdit::singleline(&mut self.chat_input)
@@ -387,14 +449,20 @@ impl StreamViewerApp {
                                         .text_color(TEXT_PRIMARY)
                                         .desired_width(te_rect.width())
                                         .hint_text(
-                                            egui::RichText::new("채팅 입력...")
+                                            egui::RichText::new("채팅을 입력해주세요 (J)")
                                                 .font(font(FONT_BODY))
                                                 .color(TEXT_SECONDARY),
                                         ),
                                 );
-                                if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                                {
-                                    enter_submit = true;
+                                if self.chat_focus_requested {
+                                    resp.request_focus();
+                                    self.chat_focus_requested = false;
+                                }
+                                let enter_key = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                if enter_key && (resp.lost_focus() || resp.has_focus()) {
+                                    if !ime_composing {
+                                        enter_submit = true;
+                                    }
                                     resp.request_focus();
                                 }
                             });
@@ -430,18 +498,27 @@ impl StreamViewerApp {
                     Stroke::new(1.0, border_hairline()),
                 );
 
-                // Message feed fills all remaining space cleanly
+                // Message feed with smart auto-scroll & floating "↓ 새 메시지 보기" pill
                 egui::CentralPanel::default()
                     .frame(egui::Frame::new().fill(BG_PANEL))
                     .show(ui, |ui| {
-                        let Some(session) = self.chat_session.as_ref() else {
-                            return;
-                        };
-                        egui::ScrollArea::vertical()
+                        let feed_rect = ui.available_rect_before_wrap();
+                        let font_size = if self.chat_font_large { 14.5 } else { FONT_BODY };
+                        let show_time = self.chat_show_timestamps;
+                        let show_don = self.chat_show_donations;
+
+                        let force_bottom = std::mem::take(&mut self.chat_scroll_to_bottom);
+                        let mut scroll_area = egui::ScrollArea::vertical()
                             .id_salt("chat_messages_scroll")
-                            .stick_to_bottom(true)
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
+                            .stick_to_bottom(self.chat_auto_scroll)
+                            .auto_shrink([false, false]);
+                        if force_bottom {
+                            scroll_area = scroll_area.vertical_scroll_offset(1.0e9);
+                        }
+                        let scroll_out = scroll_area.show(ui, |ui| {
+                                let Some(session) = self.chat_session.as_ref() else {
+                                    return;
+                                };
                                 ui.add_space(SPACE_2);
                                 if session.messages.is_empty() {
                                     match &session.state {
@@ -468,20 +545,82 @@ impl StreamViewerApp {
                                             ui.horizontal(|ui| {
                                                 ui.add_space(SPACE_3);
                                                 ui.label(
-                                                    egui::RichText::new("표시할 채팅 메시지가 아직 없습니다.")
-                                                        .font(font(FONT_META))
-                                                        .color(TEXT_MUTED),
+                                                    egui::RichText::new(
+                                                        "표시할 채팅 메시지가 아직 없습니다.",
+                                                    )
+                                                    .font(font(FONT_META))
+                                                    .color(TEXT_MUTED),
                                                 );
                                             });
                                         }
                                     }
                                 } else {
                                     for msg in &session.messages {
-                                        render_chat_row(ui, msg, &mut self.thumbs, ctx);
+                                        if !show_don
+                                            && matches!(msg.kind, ChatMessageKind::Donation { .. })
+                                        {
+                                            continue;
+                                        }
+                                        render_chat_row(
+                                            ui,
+                                            msg,
+                                            font_size,
+                                            show_time,
+                                            &mut self.thumbs,
+                                            ctx,
+                                        );
                                     }
                                 }
                                 ui.add_space(SPACE_2);
                             });
+
+                        // Detect user scrolling up to pause smart auto-scroll
+                        if !force_bottom {
+                            let max_scroll_y =
+                                (scroll_out.content_size.y - scroll_out.inner_rect.height()).max(0.0);
+                            let dist_from_bottom = max_scroll_y - scroll_out.state.clamped_offset().y;
+                            if max_scroll_y > 20.0 && dist_from_bottom > 60.0 {
+                                self.chat_auto_scroll = false;
+                            } else if dist_from_bottom <= 12.0 {
+                                self.chat_auto_scroll = true;
+                            }
+                        } else {
+                            ctx.request_repaint();
+                        }
+
+                        if !self.chat_auto_scroll {
+                            let pill_w = 132.0;
+                            let pill_rect = Rect::from_center_size(
+                                Pos2::new(feed_rect.center().x, feed_rect.bottom() - 22.0),
+                                Vec2::new(pill_w, 28.0),
+                            );
+                            let resp = ui
+                                .interact(
+                                    pill_rect,
+                                    ui.make_persistent_id("chat_scroll_bottom_pill"),
+                                    Sense::click(),
+                                )
+                                .on_hover_cursor(CursorIcon::PointingHand);
+                            let hov = resp.hovered();
+                            ui.painter().rect(
+                                pill_rect,
+                                CornerRadius::same(14),
+                                if hov { BG_HOVER } else { bg_overlay() },
+                                Stroke::new(1.0, with_alpha(ACCENT, 0.7)),
+                                StrokeKind::Inside,
+                            );
+                            ui.painter().text(
+                                pill_rect.center(),
+                                egui::Align2::CENTER_CENTER,
+                                "↓ 새 메시지 보기",
+                                bold_font(FONT_META),
+                                ACCENT,
+                            );
+                            if resp.clicked() {
+                                self.chat_auto_scroll = true;
+                                self.chat_scroll_to_bottom = true;
+                            }
+                        }
                     });
             });
 
@@ -504,6 +643,44 @@ impl StreamViewerApp {
             session.send_text(&txt);
         }
     }
+}
+
+fn setting_toggle_row(ui: &mut egui::Ui, id_salt: &str, label: &str, on: bool) -> bool {
+    let w = ui.available_width().max(160.0);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 28.0), Sense::click());
+    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+    let hov_t = ui
+        .ctx()
+        .animate_bool(ui.make_persistent_id(id_salt), resp.hovered());
+    if hov_t > 0.01 {
+        ui.painter().rect_filled(
+            rect,
+            CornerRadius::same(RADIUS_BADGE),
+            with_alpha(BG_HOVER, hov_t),
+        );
+    }
+    let g = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font(FONT_BODY), TEXT_PRIMARY);
+    ui.painter().galley(
+        Pos2::new(rect.left() + 6.0, rect.center().y - g.size().y * 0.5),
+        g,
+        TEXT_PRIMARY,
+    );
+
+    let pill = Rect::from_center_size(Pos2::new(rect.right() - 18.0, rect.center().y), Vec2::new(28.0, 16.0));
+    ui.painter().rect_filled(
+        pill,
+        CornerRadius::same(8),
+        if on { ACCENT } else { BG_SURFACE },
+    );
+    let knob_x = if on { pill.right() - 8.0 } else { pill.left() + 8.0 };
+    ui.painter().circle_filled(
+        Pos2::new(knob_x, pill.center().y),
+        5.5,
+        if on { BG_PANEL } else { TEXT_MUTED },
+    );
+    resp.clicked()
 }
 
 fn render_chat_skeleton(ui: &mut egui::Ui) {
@@ -544,86 +721,100 @@ fn render_chat_skeleton(ui: &mut egui::Ui) {
 fn render_chat_row(
     ui: &mut egui::Ui,
     msg: &ChatMessage,
+    font_size: f32,
+    show_timestamp: bool,
     thumbs: &mut crate::image_cache::ThumbnailCache,
     ctx: &egui::Context,
 ) {
-    ui.push_id(msg.id, |ui| {
-        match msg.kind {
-            ChatMessageKind::Donation { amount } => {
-                egui::Frame::new()
-                    .fill(accent_soft())
-                    .stroke(Stroke::new(1.0, with_alpha(ACCENT, 0.30)))
-                    .corner_radius(CornerRadius::same(RADIUS_CONTROL))
-                    .inner_margin(Margin::symmetric(10, 7))
-                    .outer_margin(Margin::symmetric(10, 3))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.horizontal(|ui| {
+    ui.push_id(msg.id, |ui| match msg.kind {
+        ChatMessageKind::Donation { amount } => {
+            egui::Frame::new()
+                .fill(accent_soft())
+                .stroke(Stroke::new(1.0, with_alpha(ACCENT, 0.30)))
+                .corner_radius(CornerRadius::same(RADIUS_CONTROL))
+                .inner_margin(Margin::symmetric(10, 7))
+                .outer_margin(Margin::symmetric(10, 3))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        if show_timestamp && !msg.timestamp.is_empty() {
                             ui.label(
-                                egui::RichText::new(&msg.nickname)
-                                    .font(bold_font(FONT_BODY))
-                                    .color(msg.nickname_color),
+                                egui::RichText::new(&msg.timestamp)
+                                    .font(font(FONT_META))
+                                    .color(TEXT_MUTED),
                             );
-                            if amount > 0 {
-                                let label = format!(
-                                    "치즈 {}",
-                                    format_viewers(amount).replace("명", "")
+                        }
+                        ui.label(
+                            egui::RichText::new(&msg.nickname)
+                                .font(bold_font(font_size))
+                                .color(msg.nickname_color),
+                        );
+                        if amount > 0 {
+                            let label =
+                                format!("치즈 {}", format_viewers(amount).replace("명", ""));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.label(
+                                    egui::RichText::new(label)
+                                        .font(bold_font(FONT_META))
+                                        .color(ACCENT),
                                 );
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    ui.label(
-                                        egui::RichText::new(label)
-                                            .font(bold_font(FONT_META))
-                                            .color(ACCENT),
-                                    );
-                                });
-                            }
-                        });
-                        if !msg.raw_text.is_empty() {
-                            ui.add_space(2.0);
-                            render_inline_body(ui, msg, thumbs, ctx, false);
+                            });
                         }
                     });
-            }
-            ChatMessageKind::Subscription => {
-                egui::Frame::new()
-                    .fill(BG_SURFACE)
-                    .corner_radius(CornerRadius::same(RADIUS_CONTROL))
-                    .inner_margin(Margin::symmetric(10, 6))
-                    .outer_margin(Margin::symmetric(10, 2))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
+                    if !msg.raw_text.is_empty() {
+                        ui.add_space(2.0);
+                        render_inline_body(ui, msg, font_size, false, thumbs, ctx, false);
+                    }
+                });
+        }
+        ChatMessageKind::Subscription => {
+            egui::Frame::new()
+                .fill(BG_SURFACE)
+                .corner_radius(CornerRadius::same(RADIUS_CONTROL))
+                .inner_margin(Margin::symmetric(10, 6))
+                .outer_margin(Margin::symmetric(10, 2))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        if show_timestamp && !msg.timestamp.is_empty() {
+                            ui.label(
+                                egui::RichText::new(&msg.timestamp)
+                                    .font(font(FONT_META))
+                                    .color(TEXT_MUTED),
+                            );
+                        }
                         ui.label(
                             egui::RichText::new(format!("{} 님의 구독", msg.nickname))
                                 .font(bold_font(FONT_META))
                                 .color(ACCENT),
                         );
-                        if !msg.raw_text.is_empty() {
-                            render_inline_body(ui, msg, thumbs, ctx, false);
-                        }
                     });
-            }
-            ChatMessageKind::System => {
-                ui.horizontal(|ui| {
-                    ui.add_space(SPACE_3);
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(&msg.raw_text)
-                                .font(font(FONT_META))
-                                .color(TEXT_MUTED),
-                        )
-                        .wrap(),
-                    );
+                    if !msg.raw_text.is_empty() {
+                        render_inline_body(ui, msg, font_size, false, thumbs, ctx, false);
+                    }
                 });
-                ui.add_space(3.0);
-            }
-            ChatMessageKind::Normal => {
-                egui::Frame::new()
-                    .inner_margin(Margin::symmetric(10, 2))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        render_inline_body(ui, msg, thumbs, ctx, true);
-                    });
-            }
+        }
+        ChatMessageKind::System => {
+            ui.horizontal(|ui| {
+                ui.add_space(SPACE_3);
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(&msg.raw_text)
+                            .font(font(FONT_META))
+                            .color(TEXT_MUTED),
+                    )
+                    .wrap(),
+                );
+            });
+            ui.add_space(3.0);
+        }
+        ChatMessageKind::Normal => {
+            egui::Frame::new()
+                .inner_margin(Margin::symmetric(10, 2))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    render_inline_body(ui, msg, font_size, show_timestamp, thumbs, ctx, true);
+                });
         }
     });
 }
@@ -631,12 +822,22 @@ fn render_chat_row(
 fn render_inline_body(
     ui: &mut egui::Ui,
     msg: &ChatMessage,
+    font_size: f32,
+    show_timestamp: bool,
     thumbs: &mut crate::image_cache::ThumbnailCache,
     ctx: &egui::Context,
     show_author: bool,
 ) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(SPACE_1, 3.0);
+
+        if show_timestamp && show_author && !msg.timestamp.is_empty() {
+            ui.label(
+                egui::RichText::new(&msg.timestamp)
+                    .font(font(FONT_META))
+                    .color(TEXT_MUTED),
+            );
+        }
 
         if show_author {
             for badge_url in msg.badges.iter().take(2) {
@@ -670,7 +871,7 @@ fn render_inline_body(
 
             ui.label(
                 egui::RichText::new(format!("{}:", msg.nickname))
-                    .font(bold_font(FONT_BODY))
+                    .font(bold_font(font_size))
                     .color(msg.nickname_color),
             );
         }
@@ -684,7 +885,7 @@ fn render_inline_body(
             ui.add(
                 egui::Label::new(
                     egui::RichText::new(&msg.raw_text)
-                        .font(font(FONT_BODY))
+                        .font(font(font_size))
                         .color(TEXT_PRIMARY),
                 )
                 .wrap(),
@@ -698,7 +899,7 @@ fn render_inline_body(
                                 ui.add(
                                     egui::Label::new(
                                         egui::RichText::new(token)
-                                            .font(font(FONT_BODY))
+                                            .font(font(font_size))
                                             .color(TEXT_PRIMARY),
                                     )
                                     .wrap(),

@@ -8,22 +8,33 @@ use eframe::egui::{
 };
 use eframe::egui_glow;
 
+use crate::platforms::chzzk::models::ResolvedMedia;
+
 use super::theme::{
     ACCENT, BG_HOVER, BG_PANEL, BG_SURFACE, FONT_BODY, FONT_META, LIVE_RED, RADIUS_BADGE,
-    RADIUS_CARD, RADIUS_CARD_LG, RADIUS_CONTROL, SPACE_2, SPACE_3, TEXT_MUTED, TEXT_PRIMARY,
-    TEXT_SECONDARY, accent_soft, bg_overlay, bold_font, border_hairline, font,
-    format_uptime_full, format_viewers, lerp_color, with_alpha,
+    RADIUS_CARD, RADIUS_CARD_LG, RADIUS_CONTROL, SPACE_1, SPACE_2, SPACE_3, TEXT_MUTED,
+    TEXT_PRIMARY, TEXT_SECONDARY, accent_soft, bg_overlay, bold_font, border_hairline, font,
+    format_time_clock, format_uptime_full, format_viewers, lerp_color, with_alpha,
 };
 use super::widgets::{
-    allocate_badge, custom_volume_slider, error_banner, icon_button, notice_banner, paint_badge,
-    paint_bottom_scrim, paint_icon_fullscreen, paint_icon_pin, paint_icon_play_pause,
-    paint_icon_stop, paint_icon_volume, paint_top_scrim,
+    PillStyle, allocate_badge, custom_volume_slider, error_banner, icon_button, notice_banner,
+    paint_badge, paint_badge_right_aligned, paint_bottom_scrim, paint_icon_fullscreen,
+    paint_icon_gear, paint_icon_link, paint_icon_pin, paint_icon_play_pause, paint_icon_skip,
+    paint_icon_stop, paint_icon_theater, paint_icon_volume, paint_top_scrim, pill_button_sized,
 };
 use super::{MainView, StreamViewerApp};
+
+const VOD_SPEEDS: [f64; 6] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
 
 impl StreamViewerApp {
     pub fn render_player(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, is_fullscreen: bool) {
         let pb_state = self.player.as_ref().map(|p| p.state()).unwrap_or_default();
+        let is_vod = self.current_media.as_ref().is_some_and(ResolvedMedia::is_vod);
+
+        // Windowed mode: CHZZK-style stream/VOD info bar docked directly below video
+        if !is_fullscreen && !self.theater_mode && self.current_media.is_some() {
+            self.render_player_info_bar(ui, ctx);
+        }
 
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(Color32::BLACK))
@@ -32,13 +43,13 @@ impl StreamViewerApp {
 
                 let top_overlay_rect = Rect::from_min_max(
                     rect.min,
-                    Pos2::new(rect.right(), (rect.top() + 58.0).min(rect.bottom())),
+                    Pos2::new(rect.right(), (rect.top() + 56.0).min(rect.bottom())),
                 );
                 let floating_bar_rect = Rect::from_min_max(
-                    Pos2::new(rect.left() + 16.0, (rect.bottom() - 62.0).max(rect.top())),
+                    Pos2::new(rect.left() + 14.0, (rect.bottom() - 72.0).max(rect.top())),
                     Pos2::new(
-                        (rect.right() - 16.0).max(rect.left() + 16.0),
-                        (rect.bottom() - 14.0).max(rect.top()),
+                        (rect.right() - 14.0).max(rect.left() + 14.0),
+                        (rect.bottom() - 12.0).max(rect.top()),
                     ),
                 );
 
@@ -52,7 +63,11 @@ impl StreamViewerApp {
                     (in_v, on_c, moved)
                 });
 
-                if (in_video && pointer_moved) || on_controls || popup_open {
+                if (in_video && pointer_moved)
+                    || on_controls
+                    || popup_open
+                    || self.vod_seek_drag.is_some()
+                {
                     self.last_pointer_move = Instant::now();
                 }
 
@@ -66,6 +81,7 @@ impl StreamViewerApp {
                     || has_overlay_err
                     || popup_open
                     || on_controls
+                    || self.vod_seek_drag.is_some()
                     || (in_video && self.last_pointer_move.elapsed() < Duration::from_millis(2500));
 
                 if show_controls
@@ -99,9 +115,10 @@ impl StreamViewerApp {
                     }
                 }
 
-                // Render video frame via libmpv OpenGL FBO bridge
+                // Render video frame via libmpv OpenGL FBO bridge (hidden in radio mode to avoid frozen frame)
                 if let Some(player) = &self.player
                     && pb_state.has_video
+                    && !pb_state.audio_only
                 {
                     let bridge = player.bridge();
                     let cb = egui::PaintCallback {
@@ -117,6 +134,46 @@ impl StreamViewerApp {
                     ui.painter().add(cb);
                 }
 
+                // Subtle top-right LIVE badge in windowed mode (mirrors real CHZZK player)
+                if !is_fullscreen
+                    && !self.theater_mode
+                    && !is_vod
+                    && pb_state.has_video
+                    && controls_alpha < 0.25
+                {
+                    paint_badge_right_aligned(
+                        ui.painter(),
+                        Pos2::new(rect.right() - 14.0, rect.top() + 14.0),
+                        "LIVE",
+                        bold_font(FONT_META),
+                        LIVE_RED,
+                        Color32::WHITE,
+                        6.0,
+                        20.0,
+                        RADIUS_BADGE,
+                    );
+                }
+
+                // Radio mode overlay hint when audio-only is enabled
+                if pb_state.audio_only && pb_state.has_video {
+                    let msg = "라디오 모드 (오디오 전용 재생 중)";
+                    let g = ui
+                        .painter()
+                        .layout_no_wrap(msg.to_owned(), bold_font(15.0), ACCENT);
+                    let w = g.size().x + 36.0;
+                    paint_badge(
+                        ui.painter(),
+                        Pos2::new(rect.center().x - w * 0.5, rect.center().y - 20.0),
+                        msg,
+                        bold_font(15.0),
+                        bg_overlay(),
+                        ACCENT,
+                        18.0,
+                        40.0,
+                        RADIUS_CARD,
+                    );
+                }
+
                 // Center status / error overlay
                 if let Some(err) = self
                     .player_init_error
@@ -128,26 +185,34 @@ impl StreamViewerApp {
                     let box_w = (rect.width() - 64.0).clamp(260.0, 520.0);
                     let err_rect = Rect::from_center_size(rect.center(), Vec2::new(box_w, 96.0));
                     ui.scope_builder(egui::UiBuilder::new().max_rect(err_rect), |ui| {
-                        let retry_cid = self
-                            .current_stream
-                            .as_ref()
-                            .map(|s| s.channel_id.clone());
+                        let retry_target = self.current_media.as_ref().map(|m| match m {
+                            ResolvedMedia::Live(s) => (false, s.channel_id.clone()),
+                            ResolvedMedia::Vod(v) => (true, v.video_no.to_string()),
+                        });
                         let (retry, dismiss) = error_banner(
                             ui,
                             "player_stream_err",
                             &err,
-                            retry_cid.as_ref().map(|_| "다시 연결"),
+                            retry_target.as_ref().map(|_| "다시 연결"),
                             self.stream_error.is_some(),
                         );
                         if dismiss {
                             self.stream_error = None;
                         }
-                        if retry && let Some(cid) = retry_cid {
-                            self.play_channel(cid, ctx);
+                        if retry && let Some((retry_vod, id)) = retry_target {
+                            if retry_vod {
+                                self.play_vod(id, ctx);
+                            } else {
+                                self.play_channel(id, ctx);
+                            }
                         }
                     });
                 } else if self.resolving_stream {
-                    let msg = "방송 정보를 불러오는 중...";
+                    let msg = if is_vod {
+                        "VOD 정보를 불러오는 중..."
+                    } else {
+                        "방송 정보를 불러오는 중..."
+                    };
                     let g = ui
                         .painter()
                         .layout_no_wrap(msg.to_owned(), font(FONT_BODY), TEXT_PRIMARY);
@@ -167,7 +232,7 @@ impl StreamViewerApp {
                     ui.painter().text(
                         rect.center(),
                         Align2::CENTER_CENTER,
-                        "홈 또는 좌측 목록에서 방송을 선택해 주세요.",
+                        "홈 또는 좌측 목록에서 방송이나 VOD를 선택해 주세요.",
                         font(15.0),
                         TEXT_SECONDARY,
                     );
@@ -191,175 +256,104 @@ impl StreamViewerApp {
                     );
                 }
 
-                // Inline follow error / chat notice floating just above the control bar
-                if controls_alpha > 0.05 {
-                    let mut toast_y = floating_bar_rect.top() - 48.0;
-                    if let Some(notice) = self.player_notice.clone() {
-                        let toast_rect = Rect::from_min_max(
-                            Pos2::new(rect.left() + 20.0, toast_y),
-                            Pos2::new((rect.left() + 420.0).min(rect.right() - 20.0), toast_y + 38.0),
-                        );
-                        ui.scope_builder(egui::UiBuilder::new().max_rect(toast_rect), |ui| {
-                            if notice_banner(ui, "player_notice_toast", &notice) {
-                                self.player_notice = None;
-                            }
-                        });
-                        toast_y -= 44.0;
-                    }
-                    if let Some(err) = self.auth_error.clone() {
-                        let toast_rect = Rect::from_min_max(
-                            Pos2::new(rect.left() + 20.0, toast_y),
-                            Pos2::new((rect.left() + 480.0).min(rect.right() - 20.0), toast_y + 38.0),
-                        );
-                        ui.scope_builder(egui::UiBuilder::new().max_rect(toast_rect), |ui| {
-                            let (_, dismiss) = error_banner(ui, "player_auth_toast", &err, None, true);
-                            if dismiss {
-                                self.auth_error = None;
-                            }
-                        });
-                    }
+                // Inline notice / auth toast floating just above the control bar
+                let mut toast_y = floating_bar_rect.top() - 48.0;
+                if let Some(notice) = self.player_notice.clone() {
+                    let toast_rect = Rect::from_min_max(
+                        Pos2::new(rect.left() + 20.0, toast_y),
+                        Pos2::new((rect.left() + 380.0).min(rect.right() - 20.0), toast_y + 38.0),
+                    );
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(toast_rect), |ui| {
+                        if notice_banner(ui, "player_notice_toast", &notice) {
+                            self.player_notice = None;
+                        }
+                    });
+                    toast_y -= 44.0;
+                }
+                if let Some(err) = self.auth_error.clone() {
+                    let toast_rect = Rect::from_min_max(
+                        Pos2::new(rect.left() + 20.0, toast_y),
+                        Pos2::new((rect.left() + 480.0).min(rect.right() - 20.0), toast_y + 38.0),
+                    );
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(toast_rect), |ui| {
+                        let (_, dismiss) = error_banner(ui, "player_auth_toast", &err, None, true);
+                        if dismiss {
+                            self.auth_error = None;
+                        }
+                    });
                 }
 
-                // =====================================================================
-                // Top & Bottom YouTube-style Fading Overlay Controls
-                // =====================================================================
+                // Top & Bottom YouTube/CHZZK-style Fading Overlay Controls
                 if controls_alpha > 0.01 {
-                    // 1) Top gradient scrim + stream info bar
-                    paint_top_scrim(ui.painter(), rect, 82.0, (195.0 * controls_alpha) as u8);
-                    let top_inner = top_overlay_rect.shrink2(Vec2::new(18.0, 10.0));
+                    // 1) Compact top scrim (always in fullscreen/theater; light title/home in windowed)
+                    paint_top_scrim(ui.painter(), rect, 74.0, (185.0 * controls_alpha) as u8);
+                    let top_inner = top_overlay_rect.shrink2(Vec2::new(16.0, 10.0));
                     ui.scope_builder(egui::UiBuilder::new().max_rect(top_inner), |ui| {
-                        let mut follow_action: Option<(String, bool)> = None;
-                        let mut open_channel: Option<String> = None;
                         let mut go_home = false;
+                        let mut open_channel: Option<String> = None;
 
                         ui.horizontal_centered(|ui| {
                             ui.spacing_mut().item_spacing.x = SPACE_2;
 
-                            if let Some(stream) = &self.current_stream {
-                                // LIVE badge (Galley-measured width)
+                            if (is_fullscreen || self.theater_mode)
+                                && let Some(media) = &self.current_media
+                            {
+                                let (badge_txt, badge_bg) = match media {
+                                    ResolvedMedia::Live(_) => ("LIVE", LIVE_RED),
+                                    ResolvedMedia::Vod(_) => ("VOD", BG_SURFACE),
+                                };
                                 allocate_badge(
                                     ui,
-                                    "LIVE",
+                                    badge_txt,
                                     bold_font(FONT_META),
-                                    with_alpha(LIVE_RED, controls_alpha),
+                                    with_alpha(badge_bg, controls_alpha),
                                     with_alpha(Color32::WHITE, controls_alpha),
                                     6.0,
                                     20.0,
                                     RADIUS_BADGE,
                                 );
 
-                                // Clickable channel name
-                                let ch_galley = ui.painter().layout_no_wrap(
-                                    stream.channel_name.clone(),
-                                    bold_font(15.0),
+                                let ch_g = ui.painter().layout_no_wrap(
+                                    media.channel_name().to_owned(),
+                                    bold_font(14.0),
                                     with_alpha(ACCENT, controls_alpha),
                                 );
-                                let (ch_rect, ch_resp) = ui.allocate_exact_size(
-                                    Vec2::new(ch_galley.size().x + 6.0, 28.0),
+                                let (ch_r, ch_resp) = ui.allocate_exact_size(
+                                    Vec2::new(ch_g.size().x + 6.0, 26.0),
                                     Sense::click(),
                                 );
-                                let ch_hov = ctx.animate_bool(
-                                    ui.make_persistent_id("player_ch_hov"),
-                                    ch_resp.hovered(),
-                                );
                                 ui.painter().galley(
-                                    Pos2::new(
-                                        ch_rect.left() + 3.0,
-                                        ch_rect.center().y - ch_galley.size().y * 0.5,
-                                    ),
-                                    ch_galley,
-                                    with_alpha(
-                                        lerp_color(ACCENT, Color32::WHITE, ch_hov * 0.35),
-                                        controls_alpha,
-                                    ),
+                                    Pos2::new(ch_r.left() + 3.0, ch_r.center().y - ch_g.size().y * 0.5),
+                                    ch_g,
+                                    with_alpha(ACCENT, controls_alpha),
                                 );
-                                if ch_resp
-                                    .on_hover_cursor(CursorIcon::PointingHand)
-                                    .on_hover_text("채널 페이지 열기")
-                                    .clicked()
-                                {
-                                    open_channel = Some(stream.channel_id.clone());
+                                if ch_resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                    open_channel = Some(media.channel_id().to_owned());
                                 }
 
-                                // Follow toggle pill
-                                if let Some(is_following) = stream.is_following {
-                                    let lbl = if self.follow_busy {
-                                        "..."
-                                    } else if is_following {
-                                        "팔로잉 ✓"
-                                    } else {
-                                        "+ 팔로우"
-                                    };
-                                    if faded_pill(
-                                        ui,
-                                        ui.make_persistent_id("player_follow"),
-                                        lbl,
-                                        is_following,
-                                        !self.follow_busy,
-                                        controls_alpha,
-                                    )
-                                    .clicked()
-                                    {
-                                        follow_action = Some((
-                                            stream.channel_id.clone(),
-                                            !is_following,
-                                        ));
-                                    }
-                                }
-
-                                // Stream title + meta (truncated nicely)
-                                let reserved_right = 290.0;
-                                let title_avail = (ui.available_width() - reserved_right).max(80.0);
-                                let mut meta_suffix = String::new();
-                                if !stream.category.is_empty() {
-                                    meta_suffix.push_str(&format!("  ·  {}", stream.category));
-                                }
-                                meta_suffix.push_str(&format!(
-                                    "  ·  {}",
-                                    format_viewers(stream.concurrent_users)
-                                ));
-                                if let Some(uptime) =
-                                    stream.open_date.as_deref().and_then(format_uptime_full)
-                                {
-                                    meta_suffix.push_str(&format!("  ·  {uptime}"));
-                                }
-
-                                let mut title_job = LayoutJob::default();
-                                title_job.append(
-                                    &stream.live_title,
-                                    0.0,
+                                let title_avail = (ui.available_width() - 230.0).max(60.0);
+                                let mut job = LayoutJob::single_section(
+                                    media.title().to_owned(),
                                     TextFormat {
                                         font_id: bold_font(14.0),
                                         color: with_alpha(TEXT_PRIMARY, controls_alpha),
                                         ..Default::default()
                                     },
                                 );
-                                title_job.append(
-                                    &meta_suffix,
-                                    0.0,
-                                    TextFormat {
-                                        font_id: font(FONT_META),
-                                        color: with_alpha(TEXT_SECONDARY, controls_alpha),
-                                        ..Default::default()
-                                    },
-                                );
-                                title_job.wrap = TextWrapping {
+                                job.wrap = TextWrapping {
                                     max_width: title_avail,
                                     max_rows: 1,
                                     overflow_character: Some('…'),
                                     ..Default::default()
                                 };
-                                let title_galley = ui.painter().layout_job(title_job);
-                                let (t_rect, _) = ui.allocate_exact_size(
-                                    Vec2::new(title_galley.size().x.min(title_avail), 24.0),
+                                let tg = ui.painter().layout_job(job);
+                                let (tr, _) = ui.allocate_exact_size(
+                                    Vec2::new(tg.size().x.min(title_avail), 24.0),
                                     Sense::hover(),
                                 );
                                 ui.painter().galley(
-                                    Pos2::new(
-                                        t_rect.left(),
-                                        t_rect.center().y - title_galley.size().y * 0.5,
-                                    ),
-                                    title_galley,
+                                    Pos2::new(tr.left(), tr.center().y - tg.size().y * 0.5),
+                                    tg,
                                     TEXT_PRIMARY,
                                 );
                             }
@@ -405,27 +399,26 @@ impl StreamViewerApp {
                             if is_fullscreen {
                                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
                             }
+                            self.theater_mode = false;
                             self.view = MainView::Home;
-                        }
-                        if let Some((ch_id, target)) = follow_action {
-                            self.toggle_follow(ch_id, target, ctx);
                         }
                         if let Some(ch_id) = open_channel {
                             if is_fullscreen {
                                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
                             }
+                            self.theater_mode = false;
                             self.open_channel_page(ch_id, ctx);
                         }
                     });
 
-                    // 2) Bottom gradient scrim + floating rounded control bar
+                    // 2) Bottom gradient scrim + seek/progress bar + floating rounded control bar
                     if self.player.is_some() {
                         paint_bottom_scrim(
                             ui.painter(),
                             rect,
-                            96.0,
+                            108.0,
                             0.0,
-                            (225.0 * controls_alpha) as u8,
+                            (230.0 * controls_alpha) as u8,
                         );
 
                         ui.painter().rect(
@@ -436,12 +429,24 @@ impl StreamViewerApp {
                             StrokeKind::Inside,
                         );
 
-                        let bar_inner = floating_bar_rect.shrink2(Vec2::new(14.0, 6.0));
-                        ui.scope_builder(egui::UiBuilder::new().max_rect(bar_inner), |ui| {
+                        // Neon-green seek / progress bar strip directly above buttons
+                        let bar_rect = Rect::from_min_max(
+                            Pos2::new(floating_bar_rect.left() + 14.0, floating_bar_rect.top() + 5.0),
+                            Pos2::new(floating_bar_rect.right() - 14.0, floating_bar_rect.top() + 19.0),
+                        );
+                        self.render_seek_bar(ui, bar_rect, &pb_state, is_vod, controls_alpha);
+
+                        // Control buttons row
+                        let controls_rect = Rect::from_min_max(
+                            Pos2::new(floating_bar_rect.left() + 12.0, floating_bar_rect.top() + 20.0),
+                            Pos2::new(floating_bar_rect.right() - 12.0, floating_bar_rect.bottom() - 4.0),
+                        );
+                        ui.scope_builder(egui::UiBuilder::new().max_rect(controls_rect), |ui| {
                             self.render_floating_control_bar(
                                 ui,
                                 ctx,
                                 &pb_state,
+                                is_vod,
                                 is_fullscreen,
                                 controls_alpha,
                             );
@@ -451,14 +456,316 @@ impl StreamViewerApp {
             });
     }
 
+    fn render_player_info_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let Some(media) = self.current_media.clone() else {
+            return;
+        };
+        let mut follow_action: Option<(String, bool)> = None;
+        let mut open_channel: Option<String> = None;
+        let mut want_copy = false;
+
+        let info_resp = egui::Panel::bottom("player_info_bar")
+            .exact_size(78.0)
+            .show_separator_line(false)
+            .frame(
+                egui::Frame::new()
+                    .fill(BG_PANEL)
+                    .inner_margin(Margin::symmetric(18, 12)),
+            )
+            .show(ui, |ui| {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    // Row 1: Title + actions (link copy, follow)
+                    ui.horizontal(|ui| {
+                        let badge_txt = if media.is_vod() { "VOD" } else { "LIVE" };
+                        let badge_bg = if media.is_vod() { BG_SURFACE } else { LIVE_RED };
+                        allocate_badge(
+                            ui,
+                            badge_txt,
+                            bold_font(FONT_META),
+                            badge_bg,
+                            Color32::WHITE,
+                            6.0,
+                            19.0,
+                            RADIUS_BADGE,
+                        );
+
+                        let title_max = (ui.available_width() - 220.0).max(80.0);
+                        let mut job = LayoutJob::single_section(
+                            media.title().to_owned(),
+                            TextFormat {
+                                font_id: bold_font(15.5),
+                                color: TEXT_PRIMARY,
+                                ..Default::default()
+                            },
+                        );
+                        job.wrap = TextWrapping {
+                            max_width: title_max,
+                            max_rows: 1,
+                            overflow_character: Some('…'),
+                            ..Default::default()
+                        };
+                        let tg = ui.painter().layout_job(job);
+                        let (tr, _) = ui.allocate_exact_size(
+                            Vec2::new(tg.size().x.min(title_max), 22.0),
+                            Sense::hover(),
+                        );
+                        ui.painter()
+                            .galley(Pos2::new(tr.left(), tr.center().y - tg.size().y * 0.5), tg, TEXT_PRIMARY);
+
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = SPACE_2;
+
+                            if let Some(is_following) = media.is_following() {
+                                let lbl = if self.follow_busy {
+                                    "처리 중..."
+                                } else if is_following {
+                                    "팔로잉 ✓"
+                                } else {
+                                    "+ 팔로우"
+                                };
+                                if pill_button_sized(
+                                    ui,
+                                    ui.make_persistent_id("info_follow_btn"),
+                                    lbl,
+                                    is_following,
+                                    !self.follow_busy,
+                                    if is_following {
+                                        PillStyle::Accent
+                                    } else {
+                                        PillStyle::Neutral
+                                    },
+                                    28.0,
+                                    12.0,
+                                    FONT_META,
+                                )
+                                .clicked()
+                                {
+                                    follow_action = Some((media.channel_id().to_owned(), !is_following));
+                                }
+                            }
+
+                            if icon_button(
+                                ui,
+                                ui.make_persistent_id("info_copy_link"),
+                                Vec2::splat(28.0),
+                                true,
+                                None,
+                                paint_icon_link,
+                            )
+                            .on_hover_text("주소 복사")
+                            .clicked()
+                            {
+                                want_copy = true;
+                            }
+                        });
+                    });
+
+                    // Row 2: Clickable streamer + mint category + viewers/uptime OR VOD views/date/duration
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = SPACE_2;
+                        let ch_g = ui.painter().layout_no_wrap(
+                            media.channel_name().to_owned(),
+                            bold_font(FONT_BODY),
+                            TEXT_PRIMARY,
+                        );
+                        let (ch_r, ch_resp) = ui.allocate_exact_size(
+                            Vec2::new(ch_g.size().x + 2.0, 20.0),
+                            Sense::click(),
+                        );
+                        let ch_col = if ch_resp.hovered() {
+                            ACCENT
+                        } else {
+                            TEXT_PRIMARY
+                        };
+                        ui.painter().galley(
+                            Pos2::new(ch_r.left(), ch_r.center().y - ch_g.size().y * 0.5),
+                            ch_g,
+                            ch_col,
+                        );
+                        if ch_resp
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .on_hover_text("채널 페이지 열기")
+                            .clicked()
+                        {
+                            open_channel = Some(media.channel_id().to_owned());
+                        }
+
+                        if !media.category().is_empty() {
+                            allocate_badge(
+                                ui,
+                                media.category(),
+                                bold_font(FONT_META),
+                                accent_soft(),
+                                ACCENT,
+                                6.0,
+                                18.0,
+                                RADIUS_BADGE,
+                            );
+                        }
+
+                        let meta = match &media {
+                            ResolvedMedia::Live(s) => {
+                                let mut m = format!("시청자 {}", format_viewers(s.concurrent_users));
+                                if let Some(up) =
+                                    s.open_date.as_deref().and_then(format_uptime_full)
+                                {
+                                    m.push_str(&format!("  ·  {up}"));
+                                }
+                                m
+                            }
+                            ResolvedMedia::Vod(v) => {
+                                let mut m = format!("조회 {}", format_viewers(v.read_count));
+                                if let Some(d) =
+                                    v.publish_date.as_deref().and_then(|s| s.split(' ').next())
+                                {
+                                    m.push_str(&format!("  ·  {d}"));
+                                }
+                                if v.duration_secs > 0 {
+                                    m.push_str(&format!(
+                                        "  ·  {}",
+                                        format_time_clock(v.duration_secs)
+                                    ));
+                                }
+                                m
+                            }
+                        };
+                        ui.label(
+                            egui::RichText::new(meta)
+                                .font(font(FONT_META))
+                                .color(TEXT_SECONDARY),
+                        );
+                    });
+                });
+            });
+
+        let r = info_resp.response.rect;
+        ui.painter().line_segment(
+            [Pos2::new(r.left(), r.top()), Pos2::new(r.right(), r.top())],
+            Stroke::new(1.0, border_hairline()),
+        );
+
+        if want_copy {
+            self.copy_current_url(ctx);
+        }
+        if let Some((cid, target)) = follow_action {
+            self.toggle_follow(cid, target, ctx);
+        }
+        if let Some(cid) = open_channel {
+            self.open_channel_page(cid, ctx);
+        }
+    }
+
+    fn render_seek_bar(
+        &mut self,
+        ui: &mut egui::Ui,
+        bar_rect: Rect,
+        pb_state: &crate::player::mpv::PlaybackState,
+        is_vod: bool,
+        alpha: f32,
+    ) {
+        let cy = bar_rect.center().y;
+        if !is_vod || pb_state.duration_secs <= 0.5 {
+            // Solid neon-green live edge bar
+            let line = Rect::from_min_max(
+                Pos2::new(bar_rect.left(), cy - 1.5),
+                Pos2::new(bar_rect.right(), cy + 1.5),
+            );
+            ui.painter()
+                .rect_filled(line, CornerRadius::same(2), with_alpha(ACCENT, alpha * 0.9));
+            return;
+        }
+
+        let resp = ui
+            .interact(
+                bar_rect,
+                ui.make_persistent_id("vod_seek_bar"),
+                Sense::click_and_drag(),
+            )
+            .on_hover_cursor(CursorIcon::PointingHand);
+        let hov_t = ui.ctx().animate_bool(
+            ui.make_persistent_id("vod_seek_hov"),
+            resp.hovered() || resp.dragged(),
+        );
+
+        let dur = pb_state.duration_secs.max(1.0);
+        if resp.dragged()
+            && let Some(pos) = resp.interact_pointer_pos()
+        {
+            let ratio = ((pos.x - bar_rect.left()) / bar_rect.width().max(1.0)).clamp(0.0, 1.0);
+            self.vod_seek_drag = Some(ratio as f64 * dur);
+        }
+
+        let display_pos = self.vod_seek_drag.unwrap_or(pb_state.position_secs).clamp(0.0, dur);
+        let frac = (display_pos / dur) as f32;
+        let thumb_x = bar_rect.left() + bar_rect.width() * frac;
+
+        let track_h = 3.0 + hov_t * 2.0;
+        ui.painter().rect_filled(
+            Rect::from_min_max(
+                Pos2::new(bar_rect.left(), cy - track_h * 0.5),
+                Pos2::new(bar_rect.right(), cy + track_h * 0.5),
+            ),
+            CornerRadius::same(2),
+            with_alpha(TEXT_PRIMARY, 0.25 * alpha),
+        );
+        if frac > 0.002 {
+            ui.painter().rect_filled(
+                Rect::from_min_max(
+                    Pos2::new(bar_rect.left(), cy - track_h * 0.5),
+                    Pos2::new(thumb_x, cy + track_h * 0.5),
+                ),
+                CornerRadius::same(2),
+                with_alpha(ACCENT, alpha),
+            );
+        }
+        ui.painter().circle_filled(
+            Pos2::new(thumb_x, cy),
+            4.5 + hov_t * 2.5,
+            with_alpha(ACCENT, alpha),
+        );
+
+        if resp.hovered() || resp.dragged() {
+            let tip_secs = if let Some(pos) = resp.hover_pos() {
+                let ratio = ((pos.x - bar_rect.left()) / bar_rect.width().max(1.0)).clamp(0.0, 1.0);
+                ratio as f64 * dur
+            } else {
+                display_pos
+            };
+            resp.clone()
+                .on_hover_text(format_time_clock(tip_secs.round() as u64));
+        }
+
+        if let Some(player) = &self.player {
+            if resp.drag_stopped()
+                && let Some(target) = self.vod_seek_drag.take()
+            {
+                player.seek_absolute(target);
+            } else if resp.clicked()
+                && let Some(pos) = resp.interact_pointer_pos()
+            {
+                let ratio = ((pos.x - bar_rect.left()) / bar_rect.width().max(1.0)).clamp(0.0, 1.0);
+                player.seek_absolute(ratio as f64 * dur);
+                self.vod_seek_drag = None;
+            }
+        }
+    }
+
     fn render_floating_control_bar(
         &mut self,
         ui: &mut egui::Ui,
         ctx: &egui::Context,
         pb_state: &crate::player::mpv::PlaybackState,
+        is_vod: bool,
         is_fullscreen: bool,
         alpha: f32,
     ) {
+        let mut reload_media = false;
+        let mut new_preferred_height: Option<Option<i64>> = None;
+        let mut select_track: Option<Option<i64>> = None;
+        let mut toggle_audio_only = false;
+        let mut set_speed: Option<f64> = None;
+
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = SPACE_2;
 
@@ -467,7 +774,7 @@ impl StreamViewerApp {
                 if icon_button(
                     ui,
                     ui.make_persistent_id("pb_play_pause"),
-                    Vec2::splat(34.0),
+                    Vec2::splat(32.0),
                     true,
                     Some(alpha),
                     |p, c, col| paint_icon_play_pause(p, c, pb_state.paused, col),
@@ -482,26 +789,56 @@ impl StreamViewerApp {
                     player.toggle_pause();
                 }
 
-                // Stop
-                if icon_button(
-                    ui,
-                    ui.make_persistent_id("pb_stop"),
-                    Vec2::splat(32.0),
-                    true,
-                    Some(alpha),
-                    paint_icon_stop,
-                )
-                .on_hover_text("재생 정지")
-                .clicked()
-                {
-                    player.stop();
+                // VOD -10s / +10s skip buttons
+                if is_vod {
+                    if icon_button(
+                        ui,
+                        ui.make_persistent_id("pb_skip_back"),
+                        Vec2::splat(28.0),
+                        true,
+                        Some(alpha),
+                        |p, c, col| paint_icon_skip(p, c, false, col),
+                    )
+                    .on_hover_text("10초 뒤로 (←)")
+                    .clicked()
+                    {
+                        player.seek_relative(-10.0);
+                    }
+                    if icon_button(
+                        ui,
+                        ui.make_persistent_id("pb_skip_fwd"),
+                        Vec2::splat(28.0),
+                        true,
+                        Some(alpha),
+                        |p, c, col| paint_icon_skip(p, c, true, col),
+                    )
+                    .on_hover_text("10초 앞으로 (→)")
+                    .clicked()
+                    {
+                        player.seek_relative(10.0);
+                    }
+                } else {
+                    // Stop (live)
+                    if icon_button(
+                        ui,
+                        ui.make_persistent_id("pb_stop"),
+                        Vec2::splat(28.0),
+                        true,
+                        Some(alpha),
+                        paint_icon_stop,
+                    )
+                    .on_hover_text("재생 정지")
+                    .clicked()
+                    {
+                        player.stop();
+                    }
                 }
 
                 // Mute / Unmute
                 if icon_button(
                     ui,
                     ui.make_persistent_id("pb_mute"),
-                    Vec2::splat(34.0),
+                    Vec2::splat(30.0),
                     true,
                     Some(alpha),
                     |p, c, col| paint_icon_volume(p, c, pb_state.muted, pb_state.volume, col),
@@ -534,6 +871,37 @@ impl StreamViewerApp {
                         .font(font(FONT_META))
                         .color(with_alpha(TEXT_PRIMARY, alpha)),
                 );
+
+                // Live edge button OR VOD time clock
+                if is_vod {
+                    let pos = self
+                        .vod_seek_drag
+                        .unwrap_or(pb_state.position_secs)
+                        .max(0.0)
+                        .round() as u64;
+                    let dur = pb_state.duration_secs.max(0.0).round() as u64;
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{} / {}",
+                            format_time_clock(pos),
+                            format_time_clock(dur)
+                        ))
+                        .font(font(FONT_META))
+                        .color(with_alpha(TEXT_SECONDARY, alpha)),
+                    );
+                } else if faded_pill(
+                    ui,
+                    ui.make_persistent_id("pb_live_edge"),
+                    "● 실시간",
+                    !pb_state.paused,
+                    true,
+                    alpha,
+                )
+                .on_hover_text("최신 실시간 지점으로 이동")
+                .clicked()
+                {
+                    player.seek_live_edge();
+                }
             }
 
             // Right side controls
@@ -544,7 +912,7 @@ impl StreamViewerApp {
                 if icon_button(
                     ui,
                     ui.make_persistent_id("pb_fullscreen"),
-                    Vec2::splat(34.0),
+                    Vec2::splat(30.0),
                     true,
                     Some(alpha),
                     |p, c, col| paint_icon_fullscreen(p, c, is_fullscreen, col),
@@ -559,12 +927,183 @@ impl StreamViewerApp {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!is_fullscreen));
                 }
 
+                // Chat toggle (C) — live only
+                if !is_vod {
+                    let chat_label = if self.show_chat {
+                        "채팅 켜짐 (C)"
+                    } else {
+                        "채팅 (C)"
+                    };
+                    if faded_pill(
+                        ui,
+                        ui.make_persistent_id("pb_chat_toggle"),
+                        chat_label,
+                        self.show_chat,
+                        true,
+                        alpha,
+                    )
+                    .on_hover_text("채팅 패널 열기/닫기 (C)")
+                    .clicked()
+                    {
+                        self.show_chat = !self.show_chat;
+                    }
+                }
+
+                // Theater / Wide mode (W)
+                if !is_fullscreen {
+                    let theater_on = self.theater_mode;
+                    if icon_button(
+                        ui,
+                        ui.make_persistent_id("pb_theater"),
+                        Vec2::splat(30.0),
+                        true,
+                        Some(alpha),
+                        |p, c, col| paint_icon_theater(p, c, theater_on, col),
+                    )
+                    .on_hover_text(if theater_on {
+                        "기본 보기 (W)"
+                    } else {
+                        "극장 모드 (W)"
+                    })
+                    .clicked()
+                    {
+                        self.theater_mode = !self.theater_mode;
+                    }
+                }
+
+                // Settings gear popup (quality + LL-HLS + radio mode + VOD speed + shortcuts)
+                let gear_resp = icon_button(
+                    ui,
+                    ui.make_persistent_id("pb_settings_btn"),
+                    Vec2::splat(30.0),
+                    true,
+                    Some(alpha),
+                    paint_icon_gear,
+                )
+                .on_hover_text("재생 설정");
+
+                let tracks = pb_state.tracks.clone();
+                let cur_audio_only = pb_state.audio_only;
+                let cur_speed = pb_state.speed;
+                let cur_llhls = self.use_llhls;
+                let pref_h = self.preferred_height;
+
+                egui::Popup::menu(&gear_resp)
+                    .align(RectAlign::TOP)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                    .frame(
+                        egui::Frame::new()
+                            .fill(BG_PANEL)
+                            .stroke(Stroke::new(1.0, border_hairline()))
+                            .corner_radius(CornerRadius::same(RADIUS_CARD))
+                            .inner_margin(Margin::same(10)),
+                    )
+                    .show(|ui| {
+                        ui.set_min_width(210.0);
+
+                        // 1) Quality
+                        ui.label(
+                            egui::RichText::new("화질 (기본 선호 저장)")
+                                .font(bold_font(FONT_META))
+                                .color(TEXT_SECONDARY),
+                        );
+                        ui.add_space(SPACE_1);
+                        let auto_sel = pref_h.is_none() && tracks.iter().all(|t| !t.selected);
+                        if menu_item(ui, "자동", auto_sel) {
+                            select_track = Some(None);
+                            new_preferred_height = Some(None);
+                        }
+                        for tr in &tracks {
+                            if menu_item(ui, &tr.label(), tr.selected) {
+                                select_track = Some(Some(tr.id));
+                                new_preferred_height =
+                                    Some((tr.height > 0).then_some(tr.height));
+                            }
+                        }
+
+                        // 2) Latency (live only)
+                        if !is_vod {
+                            ui.add_space(SPACE_2);
+                            ui.label(
+                                egui::RichText::new("지연 시간")
+                                    .font(bold_font(FONT_META))
+                                    .color(TEXT_SECONDARY),
+                            );
+                            ui.add_space(SPACE_1);
+                            if menu_item(ui, "저지연 (LL-HLS)", cur_llhls) && !cur_llhls {
+                                self.use_llhls = true;
+                                reload_media = true;
+                            }
+                            if menu_item(ui, "일반 (HLS)", !cur_llhls) && cur_llhls {
+                                self.use_llhls = false;
+                                reload_media = true;
+                            }
+                        }
+
+                        // 3) Audio-only (Radio mode)
+                        ui.add_space(SPACE_2);
+                        if menu_item(ui, "라디오 모드 (오디오 전용)", cur_audio_only) {
+                            toggle_audio_only = true;
+                        }
+
+                        // 4) VOD Speed
+                        if is_vod {
+                            ui.add_space(SPACE_2);
+                            ui.label(
+                                egui::RichText::new("재생 속도")
+                                    .font(bold_font(FONT_META))
+                                    .color(TEXT_SECONDARY),
+                            );
+                            ui.add_space(SPACE_1);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = Vec2::splat(SPACE_1);
+                                for spd in VOD_SPEEDS {
+                                    let sel = (cur_speed - spd).abs() < 0.05;
+                                    if pill_button_sized(
+                                        ui,
+                                        ui.make_persistent_id(("spd", (spd * 100.0) as i32)),
+                                        &format!("{spd}x"),
+                                        sel,
+                                        true,
+                                        if sel {
+                                            PillStyle::Accent
+                                        } else {
+                                            PillStyle::Neutral
+                                        },
+                                        26.0,
+                                        8.0,
+                                        FONT_META,
+                                    )
+                                    .clicked()
+                                    {
+                                        set_speed = Some(spd);
+                                    }
+                                }
+                            });
+                        }
+
+                        // 5) Shortcut summary
+                        ui.add_space(SPACE_2);
+                        ui.label(
+                            egui::RichText::new("단축키")
+                                .font(bold_font(FONT_META))
+                                .color(TEXT_SECONDARY),
+                        );
+                        ui.label(
+                            egui::RichText::new(
+                                "Space 재생 · M 음소거 · ↑↓ 볼륨\n←→ VOD 10초 · W 극장 · C 채팅\nJ 채팅입력 · T 사이드바 · A 고정 · F 전체",
+                            )
+                            .font(font(FONT_META))
+                            .color(TEXT_MUTED),
+                        );
+                    });
+
                 // Always on top (A)
                 let aot_pinned = self.always_on_top;
                 if icon_button(
                     ui,
                     ui.make_persistent_id("pb_always_on_top"),
-                    Vec2::splat(34.0),
+                    Vec2::splat(30.0),
                     true,
                     Some(alpha),
                     |p, c, col| {
@@ -572,7 +1111,11 @@ impl StreamViewerApp {
                             p,
                             c,
                             aot_pinned,
-                            if aot_pinned { with_alpha(ACCENT, alpha) } else { col },
+                            if aot_pinned {
+                                with_alpha(ACCENT, alpha)
+                            } else {
+                                col
+                            },
                         )
                     },
                 )
@@ -585,108 +1128,33 @@ impl StreamViewerApp {
                 {
                     self.toggle_always_on_top(ctx);
                 }
-
-                // Chat panel toggle (C)
-                let chat_label = if self.show_chat {
-                    "채팅 켜짐 (C)"
-                } else {
-                    "채팅 (C)"
-                };
-                if faded_pill(
-                    ui,
-                    ui.make_persistent_id("pb_chat_toggle"),
-                    chat_label,
-                    self.show_chat,
-                    true,
-                    alpha,
-                )
-                .on_hover_text(if self.show_chat {
-                    "채팅 패널 닫기 (C)"
-                } else {
-                    "채팅 패널 열기 (C)"
-                })
-                .clicked()
-                {
-                    self.show_chat = !self.show_chat;
-                }
-
-                // LL-HLS low-latency toggle
-                if self.current_stream.is_some() {
-                    let llhls_label = if self.use_llhls {
-                        "● 저지연 LL-HLS"
-                    } else {
-                        "일반 HLS"
-                    };
-                    if faded_pill(
-                        ui,
-                        ui.make_persistent_id("pb_llhls"),
-                        llhls_label,
-                        self.use_llhls,
-                        true,
-                        alpha,
-                    )
-                    .on_hover_text("저지연(LL-HLS) / 일반(HLS) 전환")
-                    .clicked()
-                    {
-                        self.use_llhls = !self.use_llhls;
-                        if let Some(stream) = self.current_stream.clone() {
-                            self.load_resolved_stream(&stream);
-                        }
-                    }
-                }
-
-                // Quality selector popup (opens upward!)
-                if !pb_state.tracks.is_empty() {
-                    let current_label = pb_state
-                        .tracks
-                        .iter()
-                        .find(|t| t.selected)
-                        .map(|t| t.label())
-                        .unwrap_or_else(|| "자동 화질".into());
-
-                    let q_resp = faded_pill(
-                        ui,
-                        ui.make_persistent_id("pb_quality_btn"),
-                        &format!("{current_label} ▾"),
-                        false,
-                        true,
-                        alpha,
-                    )
-                    .on_hover_text("영상 화질 선택");
-
-                    let tracks = pb_state.tracks.clone();
-                    let mut selected_track: Option<Option<i64>> = None;
-
-                    egui::Popup::menu(&q_resp)
-                        .align(RectAlign::TOP)
-                        .frame(
-                            egui::Frame::new()
-                                .fill(BG_PANEL)
-                                .stroke(Stroke::new(1.0, border_hairline()))
-                                .corner_radius(CornerRadius::same(RADIUS_CARD))
-                                .inner_margin(Margin::same(6)),
-                        )
-                        .show(|ui| {
-                            ui.set_min_width(124.0);
-                            let auto_selected = tracks.iter().all(|t| !t.selected);
-                            if quality_menu_item(ui, "자동", auto_selected) {
-                                selected_track = Some(None);
-                            }
-                            for tr in &tracks {
-                                if quality_menu_item(ui, &tr.label(), tr.selected) {
-                                    selected_track = Some(Some(tr.id));
-                                }
-                            }
-                        });
-
-                    if let Some(choice) = selected_track
-                        && let Some(player) = &self.player
-                    {
-                        player.select_video_track(choice);
-                    }
-                }
             });
         });
+
+        if let Some(pref) = new_preferred_height {
+            self.preferred_height = pref;
+        }
+        if let Some(choice) = select_track
+            && let Some(player) = &self.player
+        {
+            player.select_video_track(choice);
+        }
+        if toggle_audio_only && let Some(player) = &self.player {
+            let next_audio_only = !pb_state.audio_only;
+            player.set_audio_only(next_audio_only);
+            if !next_audio_only {
+                player.apply_preferred_height(self.preferred_height);
+                self.applied_preferred_for_url = None;
+            }
+        }
+        if let Some(spd) = set_speed
+            && let Some(player) = &self.player
+        {
+            player.set_speed(spd);
+        }
+        if reload_media && let Some(media) = self.current_media.clone() {
+            self.load_resolved_media(&media);
+        }
     }
 }
 
@@ -706,9 +1174,9 @@ fn faded_pill(
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_owned(), font_id, TEXT_PRIMARY);
-    let desired_w = (galley.size().x + 20.0).ceil();
+    let desired_w = (galley.size().x + 18.0).ceil();
     let (rect, resp) = ui.allocate_exact_size(
-        Vec2::new(desired_w, 28.0),
+        Vec2::new(desired_w, 26.0),
         if enabled { Sense::click() } else { Sense::hover() },
     );
     let hover_t = ui.ctx().animate_bool(id.with("hov"), enabled && resp.hovered());
@@ -754,20 +1222,20 @@ fn faded_pill(
     }
 }
 
-fn quality_menu_item(ui: &mut egui::Ui, label: &str, selected: bool) -> bool {
-    let w = ui.available_width().max(108.0);
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 30.0), Sense::click());
+fn menu_item(ui: &mut egui::Ui, label: &str, selected: bool) -> bool {
+    let w = ui.available_width().max(160.0);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 28.0), Sense::click());
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     let hov_t = ui
         .ctx()
-        .animate_bool(ui.make_persistent_id(("q_item", label)), resp.hovered());
+        .animate_bool(ui.make_persistent_id(("p_menu", label)), resp.hovered());
 
-    let bg = if selected {
-        lerp_color(accent_soft(), BG_SURFACE, hov_t * 0.3)
-    } else {
-        with_alpha(BG_HOVER, hov_t)
-    };
     if selected || hov_t > 0.01 {
+        let bg = if selected {
+            lerp_color(accent_soft(), BG_SURFACE, hov_t * 0.3)
+        } else {
+            with_alpha(BG_HOVER, hov_t)
+        };
         ui.painter()
             .rect_filled(rect, CornerRadius::same(RADIUS_BADGE), bg);
     }

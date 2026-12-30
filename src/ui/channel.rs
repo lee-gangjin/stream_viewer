@@ -12,9 +12,9 @@ use super::theme::{
 use super::widgets::{
     PillStyle, allocate_badge, error_banner, icon_button, notice_banner, paint_badge,
     paint_bottom_scrim, paint_circular_avatar, paint_icon_refresh, pill_button_sized,
-    render_live_card_skeleton, render_vod_card,
+    render_live_card_skeleton, render_vod_card, segmented_control,
 };
-use super::{MainView, StreamViewerApp};
+use super::{MainView, StreamViewerApp, VodSort};
 
 impl StreamViewerApp {
     pub fn render_channel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -66,10 +66,11 @@ impl StreamViewerApp {
                 ui.add_space(SPACE_3);
 
                 if let Some(err) = self.channel_error.clone() {
-                    let retry_cid = self
-                        .channel_page
-                        .as_ref()
-                        .and_then(|p| p.detail.channel_id.clone());
+                    let retry_cid = self.channel_last_requested_id.clone().or_else(|| {
+                        self.channel_page
+                            .as_ref()
+                            .and_then(|p| p.detail.channel_id.clone())
+                    });
                     let (retry, dismiss) = error_banner(
                         ui,
                         "channel_err",
@@ -87,7 +88,6 @@ impl StreamViewerApp {
                 }
 
                 if self.channel_loading {
-                    // Skeleton profile header + VOD row
                     egui::Frame::new()
                         .fill(BG_PANEL)
                         .corner_radius(CornerRadius::same(RADIUS_CARD_LG))
@@ -95,15 +95,30 @@ impl StreamViewerApp {
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.horizontal(|ui| {
-                                let (av, _) = ui.allocate_exact_size(Vec2::splat(68.0), Sense::hover());
+                                let (av, _) =
+                                    ui.allocate_exact_size(Vec2::splat(68.0), Sense::hover());
                                 ui.painter().circle_filled(av.center(), 34.0, BG_SURFACE);
                                 ui.add_space(SPACE_3);
                                 ui.vertical(|ui| {
-                                    let (b1, _) = ui.allocate_exact_size(Vec2::new(180.0, 20.0), Sense::hover());
-                                    ui.painter().rect_filled(b1, CornerRadius::same(RADIUS_BADGE), BG_SURFACE);
+                                    let (b1, _) = ui.allocate_exact_size(
+                                        Vec2::new(180.0, 20.0),
+                                        Sense::hover(),
+                                    );
+                                    ui.painter().rect_filled(
+                                        b1,
+                                        CornerRadius::same(RADIUS_BADGE),
+                                        BG_SURFACE,
+                                    );
                                     ui.add_space(SPACE_2);
-                                    let (b2, _) = ui.allocate_exact_size(Vec2::new(120.0, 14.0), Sense::hover());
-                                    ui.painter().rect_filled(b2, CornerRadius::same(RADIUS_BADGE), BG_SURFACE);
+                                    let (b2, _) = ui.allocate_exact_size(
+                                        Vec2::new(120.0, 14.0),
+                                        Sense::hover(),
+                                    );
+                                    ui.painter().rect_filled(
+                                        b2,
+                                        CornerRadius::same(RADIUS_BADGE),
+                                        BG_SURFACE,
+                                    );
                                 });
                             });
                         });
@@ -149,13 +164,15 @@ impl StreamViewerApp {
                     .and_then(|f| f.following);
 
                 let mut play_ch: Option<String> = None;
+                let mut play_vod_no: Option<String> = None;
+                let mut next_vod_sort: Option<VodSort> = None;
+                let mut load_more_vods = false;
                 let mut follow_req: Option<(String, bool)> = None;
                 let mut trigger_login = false;
 
                 egui::ScrollArea::vertical()
                     .id_salt("channel_scroll")
                     .show(ui, |ui| {
-                        // Show auth/follow error directly near channel actions
                         if let Some(err) = self.auth_error.clone() {
                             let (_, dismiss) =
                                 error_banner(ui, "ch_auth_err", &err, None, true);
@@ -165,9 +182,9 @@ impl StreamViewerApp {
                             ui.add_space(SPACE_3);
                         }
 
-                        // Channel profile header card (surface contrast, no 1px gray box)
+                        // Channel profile header card
                         egui::Frame::new()
-                            .fill(BG_PANEL)
+                            .fill(BG_SURFACE)
                             .corner_radius(CornerRadius::same(RADIUS_CARD_LG))
                             .inner_margin(Margin::same(20))
                             .show(ui, |ui| {
@@ -184,11 +201,7 @@ impl StreamViewerApp {
                                         ch_name,
                                         &mut self.thumbs,
                                         ctx,
-                                        if is_open {
-                                            Some(Stroke::new(2.0, LIVE_RED))
-                                        } else {
-                                            None
-                                        },
+                                        is_open.then(|| Stroke::new(2.0, LIVE_RED)),
                                     );
 
                                     ui.add_space(SPACE_4);
@@ -335,11 +348,7 @@ impl StreamViewerApp {
                             let hover_t = ctx.animate_bool(banner_id, resp.hovered());
 
                             let bg = lerp_color(BG_SURFACE, BG_HOVER, hover_t);
-                            let stroke_col = lerp_color(
-                                with_alpha(ACCENT, 0.30),
-                                ACCENT,
-                                hover_t,
-                            );
+                            let stroke_col = lerp_color(with_alpha(ACCENT, 0.30), ACCENT, hover_t);
                             ui.painter().rect(
                                 banner_rect,
                                 CornerRadius::same(RADIUS_CARD_LG),
@@ -429,13 +438,37 @@ impl StreamViewerApp {
                             }
                         }
 
-                        // Recent VODs grid
+                        // Recent VODs header with 최신순 / 인기순 sort
                         ui.add_space(SPACE_4);
-                        ui.label(
-                            egui::RichText::new("최근 동영상 (VOD)")
-                                .font(bold_font(FONT_SECTION_TITLE))
-                                .color(TEXT_PRIMARY),
-                        );
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new("동영상 (VOD)")
+                                    .font(bold_font(FONT_SECTION_TITLE))
+                                    .color(TEXT_PRIMARY),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let active = match self.channel_vod_sort {
+                                    VodSort::Latest => 0,
+                                    VodSort::Popular => 1,
+                                };
+                                if let Some(idx) = segmented_control(
+                                    ui,
+                                    "ch_vod_sort",
+                                    &["최신순", "인기순"],
+                                    active,
+                                    Some(144.0),
+                                ) {
+                                    let chosen = if idx == 0 {
+                                        VodSort::Latest
+                                    } else {
+                                        VodSort::Popular
+                                    };
+                                    if chosen != self.channel_vod_sort {
+                                        next_vod_sort = Some(chosen);
+                                    }
+                                }
+                            });
+                        });
 
                         if let Some(notice) = self.channel_notice.clone() {
                             ui.add_space(SPACE_2);
@@ -447,11 +480,19 @@ impl StreamViewerApp {
                         ui.add_space(SPACE_3);
 
                         if page.videos.is_empty() {
-                            ui.label(
-                                egui::RichText::new("등록된 동영상이 없습니다.")
-                                    .font(font(FONT_BODY))
-                                    .color(TEXT_MUTED),
-                            );
+                            if self.channel_vod_loading_more {
+                                ui.label(
+                                    egui::RichText::new("동영상을 불러오는 중...")
+                                        .font(font(FONT_BODY))
+                                        .color(TEXT_MUTED),
+                                );
+                            } else {
+                                ui.label(
+                                    egui::RichText::new("등록된 동영상이 없습니다.")
+                                        .font(font(FONT_BODY))
+                                        .color(TEXT_MUTED),
+                                );
+                            }
                         } else {
                             let avail_w = ui.available_width().max(260.0);
                             let spacing = SPACE_4;
@@ -474,13 +515,43 @@ impl StreamViewerApp {
                                             &mut self.thumbs,
                                             ctx,
                                         ) {
-                                            self.channel_notice = Some(
-                                                "VOD 재생은 Phase 3에서 지원 예정입니다.".into(),
-                                            );
+                                            if let Some(vno) = vid.video_no {
+                                                play_vod_no = Some(vno.to_string());
+                                            } else {
+                                                self.channel_notice =
+                                                    Some("유효한 VOD 번호를 찾지 못했습니다.".into());
+                                            }
                                         }
                                     }
                                 });
                                 ui.add_space(spacing);
+                            }
+
+                            if self.channel_vod_has_more {
+                                ui.add_space(SPACE_2);
+                                ui.vertical_centered(|ui| {
+                                    let lbl = if self.channel_vod_loading_more {
+                                        "불러오는 중..."
+                                    } else {
+                                        "더보기"
+                                    };
+                                    if pill_button_sized(
+                                        ui,
+                                        ui.make_persistent_id("ch_vod_more"),
+                                        lbl,
+                                        false,
+                                        !self.channel_vod_loading_more,
+                                        PillStyle::Neutral,
+                                        34.0,
+                                        24.0,
+                                        FONT_BODY,
+                                    )
+                                    .clicked()
+                                    {
+                                        load_more_vods = true;
+                                    }
+                                });
+                                ui.add_space(SPACE_3);
                             }
                         }
                     });
@@ -490,6 +561,15 @@ impl StreamViewerApp {
                 }
                 if let Some((cid, target)) = follow_req {
                     self.toggle_follow(cid, target, ctx);
+                }
+                if let Some(sort) = next_vod_sort {
+                    self.load_channel_videos(sort, true, ctx);
+                }
+                if load_more_vods {
+                    self.load_channel_videos(self.channel_vod_sort, false, ctx);
+                }
+                if let Some(vno) = play_vod_no {
+                    self.play_vod(vno, ctx);
                 }
                 if let Some(cid) = play_ch {
                     self.play_channel(cid, ctx);

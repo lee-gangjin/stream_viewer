@@ -43,6 +43,18 @@ pub struct ChatMessage {
     pub badges: Vec<String>,
     pub segments: Vec<ChatSegment>,
     pub raw_text: String,
+    pub timestamp: String,
+}
+
+pub fn current_kst_hhmm() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+        .wrapping_add(9 * 3600);
+    let h = (secs / 3600) % 24;
+    let m = (secs / 60) % 60;
+    format!("{h:02}:{m:02}")
 }
 
 pub enum ChatEvent {

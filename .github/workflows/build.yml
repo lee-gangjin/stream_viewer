@@ -3,15 +3,22 @@ name: Build Windows Binary
 on:
   push:
     branches: [main]
-    paths-ignore:
-      - '**.md'
+    paths:
+      - 'windows/**'
+      - '.github/workflows/build.yml'
   pull_request:
     branches: [main]
+    paths:
+      - 'windows/**'
+      - '.github/workflows/build.yml'
   workflow_dispatch:
 
 jobs:
   build-windows:
     runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: windows
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -21,6 +28,8 @@ jobs:
 
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: windows
 
       - name: Test
         run: cargo test
@@ -41,6 +50,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: stream_viewer-windows-x64
-          path: dist/${{ env.EXE_NAME }}
+          path: windows/dist/${{ env.EXE_NAME }}
           retention-days: 3
           if-no-files-found: error

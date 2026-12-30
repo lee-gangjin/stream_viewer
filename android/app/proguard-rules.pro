@@ -1,0 +1,5 @@
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
+-keepclassmembers class kotlinx.serialization.json.** { *; }
+-keepclassmembers class com.streamviewer.app.data.** { *; }
+-dontwarn okhttp3.**
+-dontwarn okio.**

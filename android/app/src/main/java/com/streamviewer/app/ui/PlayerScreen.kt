@@ -7,7 +7,6 @@ import android.os.Build
 import android.util.Rational
 import android.view.WindowManager
 import androidx.annotation.OptIn
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
@@ -370,7 +369,7 @@ fun PlayerScreen(
             }
 
             // Overlay controls
-            AnimatedVisibility(
+            androidx.compose.animation.AnimatedVisibility(
                 visible = !isInPip && showControls,
                 enter = fadeIn(),
                 exit = fadeOut(),

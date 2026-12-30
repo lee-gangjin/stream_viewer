@@ -7,7 +7,7 @@
 ## 1. 모노레포 구조
 
 - `windows/`: Rust + `eframe`/`egui` + `libmpv` Windows 데스크톱 뷰어
-- `android/`: Kotlin + Jetpack Compose + Material 3 + Media3(ExoPlayer) Android 뷰어 (채팅 제외, 배터리 최적화 우선)
+- `android/`: Kotlin + Jetpack Compose + Material 3 + Media3(ExoPlayer) Android 뷰어 (배터리 최적화 우선, 읽기 전용 채팅·이모티콘 지원 / 입력·전송·후원 제외)
 - `.github/workflows/build.yml`: `windows/**` 변경 시에만 Windows `.exe` 빌드
 - `.github/workflows/android.yml`: `android/**` 변경 시에만 Android `.apk` 빌드
 

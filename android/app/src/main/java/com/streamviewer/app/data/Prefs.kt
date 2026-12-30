@@ -36,6 +36,10 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("use_llhls", true)
         set(value) = sp.edit().putBoolean("use_llhls", value).apply()
 
+    var showChat: Boolean
+        get() = sp.getBoolean("show_chat", true)
+        set(value) = sp.edit().putBoolean("show_chat", value).apply()
+
     fun loadRecentSearches(): List<String> {
         val raw = sp.getString("recent_searches", null) ?: return emptyList()
         return runCatching { json.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())

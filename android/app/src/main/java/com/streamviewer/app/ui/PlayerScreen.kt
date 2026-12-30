@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
@@ -52,6 +53,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -89,13 +91,16 @@ import androidx.media3.ui.PlayerView
 import com.streamviewer.app.SvColors
 import com.streamviewer.app.SvSpacing
 import com.streamviewer.app.data.CHZZK_USER_AGENT
+import com.streamviewer.app.data.ChatUiState
 import com.streamviewer.app.data.ChzzkApi
+import com.streamviewer.app.data.ChzzkChatSession
 import com.streamviewer.app.data.Prefs
 import com.streamviewer.app.data.ResolvedMedia
 import com.streamviewer.app.data.formatClock
 import com.streamviewer.app.data.formatUptimeShort
 import com.streamviewer.app.data.formatViewers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
 sealed interface PlayerTarget {
@@ -136,9 +141,13 @@ fun PlayerScreen(
 
     var preferredHeight by remember { mutableStateOf(prefs.preferredHeight) }
     var useLlhls by remember { mutableStateOf(prefs.useLlhls) }
+    var showChat by remember { mutableStateOf(prefs.showChat) }
     var audioOnly by remember { mutableStateOf(false) }
     var speed by remember { mutableFloatStateOf(1.0f) }
     var isFullscreen by remember { mutableStateOf(false) }
+    var isForeground by remember {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+    }
     var showControls by remember { mutableStateOf(true) }
     var showSettings by remember { mutableStateOf(false) }
 
@@ -239,8 +248,15 @@ fun PlayerScreen(
         exoPlayer.addListener(listener)
 
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP && !audioOnly && activity?.isInPictureInPictureMode != true) {
-                exoPlayer.pause()
+            when (event) {
+                Lifecycle.Event.ON_START -> isForeground = true
+                Lifecycle.Event.ON_STOP -> {
+                    isForeground = false
+                    if (!audioOnly && activity?.isInPictureInPictureMode != true) {
+                        exoPlayer.pause()
+                    }
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -299,6 +315,32 @@ fun PlayerScreen(
     }
 
     val isVod = media?.isVod == true
+    val liveMedia = media as? ResolvedMedia.Live
+    val chatChannelId = liveMedia?.chatChannelId
+    val chatSession = remember(liveMedia?.channelId, chatChannelId) {
+        if (liveMedia != null && !chatChannelId.isNullOrBlank()) {
+            ChzzkChatSession(
+                api = api,
+                channelId = liveMedia.channelId,
+                chatChannelId = chatChannelId,
+                scope = scope,
+            )
+        } else {
+            null
+        }
+    }
+    val emptyChatState = remember { MutableStateFlow(ChatUiState()) }
+    val chatState by (chatSession?.state ?: emptyChatState).collectAsState()
+    val shouldConnectChat = chatSession != null && showChat && isForeground && !isFullscreen && !isInPip && !audioOnly
+
+    DisposableEffect(chatSession, shouldConnectChat) {
+        if (shouldConnectChat) {
+            chatSession?.start()
+        } else {
+            chatSession?.stop()
+        }
+        onDispose { chatSession?.stop() }
+    }
 
     Column(
         modifier = Modifier
@@ -524,37 +566,39 @@ fun PlayerScreen(
             }
         }
 
-        // Portrait info section below video (NO chat, NO donations!)
+        // Portrait info section + read-only live chat below video (NO donations/send!)
         if (!isFullscreen && !isInPip && media != null) {
             val m = media!!
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(SvSpacing.S4),
+                    .padding(horizontal = SvSpacing.S4, vertical = SvSpacing.S3),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(SvSpacing.S2)) {
                     PillBadge(if (m.isVod) "VOD" else "LIVE", if (m.isVod) SvColors.BgSurface else SvColors.LiveRed, Color.White)
                     if (m.category.isNotEmpty()) {
                         PillBadge(m.category, SvColors.AccentSoft, SvColors.Accent)
                     }
+                    Spacer(Modifier.weight(1f))
+                    val metaText = when (m) {
+                        is ResolvedMedia.Live -> "${formatViewers(m.concurrentUsers)} 시청 중" +
+                            (formatUptimeShort(m.openDate)?.let { " · $it" } ?: "")
+                        is ResolvedMedia.Vod -> "조회 ${formatViewers(m.readCount)}" +
+                            (m.publishDate?.substringBefore(' ')?.let { " · $it" } ?: "")
+                    }
+                    Text(metaText, color = SvColors.TextSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                Spacer(Modifier.height(SvSpacing.S2))
+                Spacer(Modifier.height(6.dp))
                 Text(
                     text = m.title,
                     color = SvColors.TextPrimary,
-                    fontSize = 16.sp,
+                    fontSize = 15.sp,
                     fontWeight = FontWeight.Bold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(Modifier.height(SvSpacing.S1))
-                val metaText = when (m) {
-                    is ResolvedMedia.Live -> "${formatViewers(m.concurrentUsers)} 시청 중" +
-                        (formatUptimeShort(m.openDate)?.let { " · $it" } ?: "")
-                    is ResolvedMedia.Vod -> "조회 ${formatViewers(m.readCount)}" +
-                        (m.publishDate?.substringBefore(' ')?.let { " · $it" } ?: "")
-                }
-                Text(metaText, color = SvColors.TextSecondary, fontSize = 12.5.sp)
 
-                Spacer(Modifier.height(SvSpacing.S4))
+                Spacer(Modifier.height(SvSpacing.S2))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -565,12 +609,12 @@ fun PlayerScreen(
                             .weight(1f)
                             .clickable { onOpenChannel(m.channelId) },
                     ) {
-                        CircularAvatar(url = null, fallbackName = m.channelName, size = 38.dp)
+                        CircularAvatar(url = null, fallbackName = m.channelName, size = 34.dp)
                         Spacer(Modifier.width(SvSpacing.S2))
                         Text(
                             m.channelName,
                             color = SvColors.TextPrimary,
-                            fontSize = 14.5.sp,
+                            fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -585,8 +629,9 @@ fun PlayerScreen(
                             }
                             context.startActivity(Intent.createChooser(sendIntent, "링크 공유"))
                         },
+                        modifier = Modifier.size(36.dp),
                     ) {
-                        Icon(Icons.Rounded.Share, contentDescription = "링크 공유", tint = SvColors.TextSecondary)
+                        Icon(Icons.Rounded.Share, contentDescription = "링크 공유", tint = SvColors.TextSecondary, modifier = Modifier.size(20.dp))
                     }
 
                     if (loggedIn && m.isFollowing != null) {
@@ -615,8 +660,53 @@ fun PlayerScreen(
                             ),
                             shape = RoundedCornerShape(8.dp),
                         ) {
-                            Text(if (nowFol) "팔로잉 ✓" else "+ 팔로우", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                            Text(if (nowFol) "팔로잉 ✓" else "+ 팔로우", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
+                    }
+                }
+            }
+
+            if (chatSession != null) {
+                if (showChat) {
+                    ChatPanel(
+                        state = chatState,
+                        pausedForBattery = audioOnly,
+                        onRetry = { chatSession.retry() },
+                        onDismissNotice = { chatSession.dismissNotice() },
+                        onHideChat = {
+                            showChat = false
+                            prefs.showChat = false
+                        },
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                    )
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = SvSpacing.S4, vertical = SvSpacing.S1)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(SvColors.BgSurface)
+                            .clickable {
+                                showChat = true
+                                prefs.showChat = true
+                            }
+                            .padding(horizontal = SvSpacing.S3, vertical = SvSpacing.S3),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(
+                            Icons.Rounded.ChatBubbleOutline,
+                            contentDescription = null,
+                            tint = SvColors.Accent,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(SvSpacing.S2))
+                        Text(
+                            "실시간 채팅 보기",
+                            color = SvColors.TextPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
                     }
                 }
             }

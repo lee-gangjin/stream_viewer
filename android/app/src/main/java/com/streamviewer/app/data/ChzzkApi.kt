@@ -38,6 +38,15 @@ class ChzzkApi(@Volatile var cookieHeader: String? = null) {
         .writeTimeout(10, TimeUnit.SECONDS)
         .build()
 
+    private val wsClient: OkHttpClient by lazy {
+        client.newBuilder()
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .pingInterval(20, TimeUnit.SECONDS)
+            .build()
+    }
+
+    fun chatWebSocketClient(): OkHttpClient = wsClient
+
     fun hasCookies(): Boolean = !cookieHeader.isNullOrBlank()
 
     private fun Request.Builder.commonHeaders(): Request.Builder = apply {
@@ -267,10 +276,30 @@ class ChzzkApi(@Volatile var cookieHeader: String? = null) {
                 category = detail.liveCategoryValue.orEmpty(),
                 concurrentUsers = detail.concurrentUserCount ?: 0L,
                 openDate = detail.openDate,
+                chatChannelId = detail.chatChannelId?.takeIf { it.isNotBlank() },
                 hlsUrl = primaryHls,
                 llhlsUrl = llhlsUrl,
                 isFollowing = fetchChannelFollowing(id),
             )
+        }
+
+    suspend fun fetchChatAccessToken(chatChannelId: String): ChatAccessTokenContent =
+        withContext(Dispatchers.IO) {
+            val url =
+                "https://comm-api.game.naver.com/nng_main/v1/chats/access-token?channelId=${encode(chatChannelId.trim())}&chatType=STREAMING"
+            getApi(url, ChatAccessTokenContent.serializer())
+        }
+
+    suspend fun fetchEmojiPacks(channelId: String): List<EmojiItem> =
+        withContext(Dispatchers.IO) {
+            val id = parseChannelId(channelId)
+            val content = getApi(
+                "https://api.chzzk.naver.com/service/v1/channels/$id/emoji-packs",
+                EmojiPacksContent.serializer(),
+            )
+            (content.emojiPacks + content.subscriptionEmojiPacks)
+                .flatMap { it.emojis }
+                .filter { it.emojiId.isNotBlank() && it.imageUrl.isNotBlank() }
         }
 
     suspend fun resolveVodStream(input: String, preferredHeight: Int): ResolvedMedia.Vod =

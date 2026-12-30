@@ -30,12 +30,12 @@
 ## 2. Android (`android/`) 신규 구현
 
 - [x] **Kotlin + Jetpack Compose + Material 3 + Media3(ExoPlayer) + Native WebView**
-  - 배터리 최적화 우선 (하드웨어 MediaCodec 디코딩, 채팅 WebSocket 제외, 라디오 모드, `FLAG_KEEP_SCREEN_ON` 재생 중만 유지, `ON_STOP` 일시정지, PiP, R8/minify)
+  - 배터리 최적화 우선 (하드웨어 MediaCodec 디코딩, 읽기 전용 채팅(`ON_START`~`ON_STOP`/라디오/PiP/전체화면 시 자동 해제, 250ms 배치 갱신, 200줄 버퍼 상한), 라디오 모드, `FLAG_KEEP_SCREEN_ON` 재생 중만 유지, `ON_STOP` 일시정지, PiP, R8/minify)
   - 홈(`인기순`/`최신순`, 카테고리 칩, 프사/이름→채널), 팔로잉(라이브 + 회색 오프라인 `size=505`, `streamer.openLive`), 검색(최근 검색어, URL 직재생)
   - 채널(팔로우 토글, 라이브 배너, VOD `최신순`/`인기순` + `더보기`)
-  - 플레이어(화질 선호, LL-HLS/HLS, 라디오 모드, VOD 시크바/±10s/배속, 전체화면, PiP, 링크 공유)
+  - 플레이어(화질 선호, LL-HLS/HLS, 라디오 모드, VOD 시크바/±10s/배속, 전체화면, PiP, 링크 공유, 세로 모드 읽기 전용 실시간 채팅 + GIF/WebP 이모티콘 + 공지 + 숨기기 토글)
   - 네이버 로그인(`WebView` + `CookieManager` `NID_AUT`/`NID_SES`)
-  - 인앱 자동 업데이트 제외 (수동 다운로드 유지), 채팅/후원/충전/구독/광고 제외
+  - 인앱 자동 업데이트 (GitHub Releases 고정 피드 `stream_viewer-feed/latest.json`), 채팅 전송/후원/충전/구독/광고 제외
 - [ ] **GitHub Actions `android.yml` APK 빌드 및 실기기 테스트**
 
 - [x] **인앱 자동 업데이트 (GitHub Releases 고정 피드 `stream_viewer-feed/latest.json`)**

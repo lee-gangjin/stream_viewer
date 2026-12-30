@@ -212,12 +212,36 @@ data class LiveDetail(
     val adult: Boolean? = null,
     val openDate: String? = null,
     val liveCategoryValue: String? = null,
+    val chatChannelId: String? = null,
     val livePlaybackJson: String? = null,
     val channel: ChannelSummary? = null,
 ) {
     fun thumbnailUrl(size: Int = 480): String? =
         liveImageUrl?.takeIf { it.isNotBlank() }?.replace("{type}", size.toString())
 }
+
+@Serializable
+data class ChatAccessTokenContent(
+    val accessToken: String = "",
+    val extraToken: String? = null,
+)
+
+@Serializable
+data class EmojiItem(
+    val emojiId: String = "",
+    val imageUrl: String = "",
+)
+
+@Serializable
+data class EmojiPack(
+    val emojis: List<EmojiItem> = emptyList(),
+)
+
+@Serializable
+data class EmojiPacksContent(
+    val emojiPacks: List<EmojiPack> = emptyList(),
+    val subscriptionEmojiPacks: List<EmojiPack> = emptyList(),
+)
 
 @Serializable
 data class LivePlayback(
@@ -277,6 +301,7 @@ sealed interface ResolvedMedia {
         override val category: String,
         val concurrentUsers: Long,
         val openDate: String?,
+        val chatChannelId: String?,
         val hlsUrl: String,
         val llhlsUrl: String?,
         override val isFollowing: Boolean?,

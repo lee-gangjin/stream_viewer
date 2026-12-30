@@ -372,7 +372,9 @@ class ChzzkApi(@Volatile var cookieHeader: String? = null) {
             return list.maxWithOrNull(compareBy<Candidate> { it.height }.thenBy { it.bw })?.url
         }
 
-        return pickBest(hls) ?: pickBest(mp4)
+        // Prefer direct signed MP4 (`baseURL`): `otherAttributes.m3u` carries `_lsu_sa_` only on the
+        // playlist URL, while relative `.ts` segment lines omit it and return HTTP 400 in ExoPlayer.
+        return pickBest(mp4) ?: pickBest(hls)
     }
 
     companion object {

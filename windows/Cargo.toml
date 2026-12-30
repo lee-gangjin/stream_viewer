@@ -13,7 +13,7 @@ eframe = { version = "0.38.1", default-features = false, features = [
     "links",
     "system_fonts",
 ] }
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 keyring = { version = "4.2", default-features = false, features = ["v1", "windows-native-keyring-store"] }
 libloading = "0.9"
 native-tls = "0.2"

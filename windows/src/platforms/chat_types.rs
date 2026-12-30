@@ -122,6 +122,16 @@ impl ChatSession {
                 .insert(item.emoji_id.clone(), item.image_url.clone());
         }
         self.emoji_packs = packs;
+        // Backfill already-buffered history messages whose `extras.emojis` omitted channel emojis.
+        for msg in &mut self.messages {
+            let has_unresolved = msg
+                .segments
+                .iter()
+                .any(|s| matches!(s, ChatSegment::Text(t) if t.contains("{:")));
+            if has_unresolved {
+                msg.segments = parse_chat_segments(&msg.raw_text, &self.known_emojis);
+            }
+        }
     }
 
     pub fn poll(&mut self) -> bool {
@@ -150,13 +160,25 @@ impl ChatSession {
         changed
     }
 
-    fn push_message(&mut self, msg: ChatMessage) {
+    fn push_message(&mut self, mut msg: ChatMessage) {
+        let mut combined = HashMap::new();
         for seg in &msg.segments {
             if let ChatSegment::Emoji { id, url } = seg {
                 self.known_emojis
                     .entry(id.clone())
                     .or_insert_with(|| url.clone());
+                combined.insert(id.clone(), url.clone());
             }
+        }
+        let has_unresolved = msg
+            .segments
+            .iter()
+            .any(|s| matches!(s, ChatSegment::Text(t) if t.contains("{:")));
+        if has_unresolved && !self.known_emojis.is_empty() {
+            for (k, v) in &self.known_emojis {
+                combined.entry(k.clone()).or_insert_with(|| v.clone());
+            }
+            msg.segments = parse_chat_segments(&msg.raw_text, &combined);
         }
         if self.messages.len() >= MAX_CHAT_MESSAGES {
             self.messages.pop_front();

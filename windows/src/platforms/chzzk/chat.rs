@@ -538,7 +538,10 @@ fn parse_single_message(
     if let Some(ex) = &extras_val {
         if let Some(map) = ex.get("emojis").and_then(|e| e.as_object()) {
             for (k, v) in map {
-                if let Some(u) = v.as_str()
+                let url_opt = v
+                    .as_str()
+                    .or_else(|| v.get("imageUrl").and_then(|u| u.as_str()));
+                if let Some(u) = url_opt
                     && !u.is_empty()
                 {
                     emojis.insert(k.clone(), u.to_string());

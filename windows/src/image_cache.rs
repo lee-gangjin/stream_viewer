@@ -5,11 +5,11 @@ use std::thread;
 use std::time::Duration;
 
 use eframe::egui::{self, ColorImage, TextureHandle, TextureOptions};
-use ureq::tls::{TlsConfig, TlsProvider};
+use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
 use crate::platforms::chzzk::api::CHZZK_USER_AGENT;
 
-const MAX_CACHED_TEXTURES: usize = 96;
+const MAX_CACHED_TEXTURES: usize = 384;
 const MAX_IN_FLIGHT: usize = 6;
 const MAX_IMAGE_DIM: u32 = 480;
 
@@ -18,13 +18,19 @@ struct LoadedThumb {
     image: Option<ColorImage>,
 }
 
-/// Strict-capacity FIFO thumbnail texture cache for CHZZK thumbnails & avatars.
+struct CachedTexture {
+    handle: TextureHandle,
+    last_used_frame: u64,
+}
+
+/// Bounded LRU-guarded thumbnail texture cache (never evicts textures drawn recently).
 pub struct ThumbnailCache {
     agent: ureq::Agent,
-    textures: HashMap<String, TextureHandle>,
+    textures: HashMap<String, CachedTexture>,
     order: VecDeque<String>,
     in_flight: HashSet<String>,
     failed: HashSet<String>,
+    frame: u64,
     tx: Sender<LoadedThumb>,
     rx: Receiver<LoadedThumb>,
 }
@@ -37,6 +43,7 @@ impl ThumbnailCache {
             .tls_config(
                 TlsConfig::builder()
                     .provider(TlsProvider::NativeTls)
+                    .root_certs(RootCerts::PlatformVerifier)
                     .build(),
             )
             .build();
@@ -46,6 +53,7 @@ impl ThumbnailCache {
             order: VecDeque::new(),
             in_flight: HashSet::new(),
             failed: HashSet::new(),
+            frame: 0,
             tx,
             rx,
         }
@@ -53,6 +61,7 @@ impl ThumbnailCache {
 
     /// Drain decoded thumbnails from background threads and upload to GPU.
     pub fn poll(&mut self, ctx: &egui::Context) {
+        self.frame = self.frame.wrapping_add(1);
         while let Ok(item) = self.rx.try_recv() {
             self.in_flight.remove(&item.url);
             let Some(color_image) = item.image else {
@@ -64,21 +73,46 @@ impl ThumbnailCache {
                 continue;
             }
 
-            while self.order.len() >= MAX_CACHED_TEXTURES {
-                if let Some(oldest) = self.order.pop_front() {
-                    self.textures.remove(&oldest);
-                }
-            }
+            self.evict_stale();
 
             let handle = ctx.load_texture(&item.url, color_image, TextureOptions::LINEAR);
-            self.textures.insert(item.url.clone(), handle);
+            self.textures.insert(
+                item.url.clone(),
+                CachedTexture {
+                    handle,
+                    last_used_frame: self.frame,
+                },
+            );
             self.order.push_back(item.url);
         }
     }
 
+    /// Evict oldest entries that were not drawn in recent frames (prevents visible flicker/re-fetch loops).
+    fn evict_stale(&mut self) {
+        let protect_since = self.frame.saturating_sub(2);
+        let max_scan = self.order.len();
+        let mut scanned = 0;
+        while self.textures.len() >= MAX_CACHED_TEXTURES && scanned < max_scan {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            scanned += 1;
+            let recent = self
+                .textures
+                .get(&oldest)
+                .is_some_and(|e| e.last_used_frame >= protect_since);
+            if recent {
+                self.order.push_back(oldest);
+            } else {
+                self.textures.remove(&oldest);
+            }
+        }
+    }
+
     pub fn get_or_request(&mut self, url: &str, ctx: &egui::Context) -> Option<&TextureHandle> {
-        if self.textures.contains_key(url) {
-            return self.textures.get(url);
+        if let Some(entry) = self.textures.get_mut(url) {
+            entry.last_used_frame = self.frame;
+            return Some(&entry.handle);
         }
         if self.failed.contains(url)
             || self.in_flight.contains(url)

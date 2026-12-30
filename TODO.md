@@ -16,9 +16,11 @@
   - VOD 재생 (`liveRewindPlaybackJson` HLS + `neonplayer` JSON→HLS/MP4 추출, URL 직접 입력)
   - 네온 그린(`#00FFA3`) 하단 시크/진행 바, VOD `-10s`/`+10s` 스킵, 배속(`0.5x~2.0x`), `● 실시간`, 라디오 모드, 극장 모드(`W`), 링크 복사
 - [x] **실시간 채팅 수신 · 도킹 패널 (`windows/src/platforms/chzzk/chat.rs`, `windows/src/ui/chat_panel.rs`)**
-  - 수신/공지/이모티콘/설정 팝업/스마트 스크롤(`↓ 새 메시지 보기`)/`J` 포커스/IME `Preedit` 보호
+  - 수신/공지/이모티콘(`gif` 디코딩 + `known_emojis` 폴백 재파싱)/설정 팝업/스마트 스크롤(`↓ 새 메시지 보기`)/`J` 포커스/IME `Preedit` 보호
 - [x] **UI (`UI_GUIDELINES.md` 적용)**
   - 치지직 다크 차콜 + 민트(`#00FFA3`), 접이식 사이드바(`240px` / `64px` 미니 레일 + 오프라인 회색 아바타), 히어로 5카드 벤토 그리드
+  - 썸네일 캐시 상한 `384` + 최근 프레임 보호 LRU(`image_cache.rs`, 전체 방송 탭 점멸 수정) 및 `RootCerts::PlatformVerifier`
+  - VOD `neonplayer` 서명된 `video/mp4` 직링크 우선 선택 (`_lsu_sa_` 누락 `.ts` `400` `"loading failed"` 수정)
   - 사이드바/추천 라이브/벤토 프사·스트리머명 클릭 → 채널(VOD), 본문/제목 클릭 → 라이브 재생 분리
   - Always On Top (`A`), 방송 경과 시간 표기 (`open_date`)
   - 최신 빌드 완료: `target/releases/stream_viewer-v0.1.0-b19.exe`

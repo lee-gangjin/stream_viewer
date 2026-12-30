@@ -690,7 +690,9 @@ fn pick_neonplayer_stream_url(
             .map(|(_, _, url)| url)
     };
 
-    select_best(hls_candidates).or_else(|| select_best(mp4_candidates))
+    // Prefer direct signed MP4 (`baseURL`) because `otherAttributes.m3u` carries `_lsu_sa_` on the
+    // playlist URL only, while relative `.ts` segment lines omit it and return HTTP 400 in libmpv/ExoPlayer.
+    select_best(mp4_candidates).or_else(|| select_best(hls_candidates))
 }
 
 fn percent_encode(input: &str) -> String {
@@ -766,26 +768,26 @@ mod tests {
         });
         assert_eq!(
             pick_neonplayer_stream_url(&sample, None).as_deref(),
-            Some("https://cdn/1080.m3u8")
+            Some("https://cdn/1080.mp4")
         );
         assert_eq!(
             pick_neonplayer_stream_url(&sample, Some(720)).as_deref(),
-            Some("https://cdn/720.m3u8")
+            Some("https://cdn/720.mp4")
         );
 
-        let mp4_only = serde_json::json!({
+        let hls_only = serde_json::json!({
             "period": [{
                 "adaptationSet": [{
-                    "mimeType": "video/mp4",
+                    "mimeType": "video/mp2t",
                     "representation": [
-                        { "height": 720, "bandwidth": 3000, "baseURL": [{ "value": "https://cdn/720.mp4" }] }
+                        { "height": 720, "bandwidth": 3000, "otherAttributes": { "m3u": "https://cdn/720.m3u8" } }
                     ]
                 }]
             }]
         });
         assert_eq!(
-            pick_neonplayer_stream_url(&mp4_only, None).as_deref(),
-            Some("https://cdn/720.mp4")
+            pick_neonplayer_stream_url(&hls_only, None).as_deref(),
+            Some("https://cdn/720.m3u8")
         );
     }
 

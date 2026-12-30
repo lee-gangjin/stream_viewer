@@ -15,8 +15,8 @@ use super::theme::{
     format_viewers, lerp_color, with_alpha,
 };
 use super::widgets::{
-    PillStyle, error_banner, icon_button, measure_badge_width, paint_badge, paint_circular_avatar,
-    paint_icon_chevron, paint_icon_refresh, pill_button_sized,
+    CardAction, PillStyle, error_banner, icon_button, measure_badge_width, paint_badge,
+    paint_circular_avatar, paint_icon_chevron, paint_icon_refresh, pill_button_sized,
 };
 use super::{FeedMode, MainView, StreamViewerApp};
 
@@ -33,6 +33,7 @@ impl StreamViewerApp {
 
     fn render_sidebar_mini_rail(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let mut clicked_play: Option<String> = None;
+        let mut clicked_channel: Option<String> = None;
 
         let panel_resp = egui::Panel::left("live_sidebar_mini")
             .exact_size(SIDEBAR_MINI_WIDTH)
@@ -93,12 +94,31 @@ impl StreamViewerApp {
                         Stroke::new(1.0, border_hairline()),
                     );
 
-                    // Vertical avatar stack: live following channels (fallback to popular lives)
+                    // Vertical avatar stack: live followed channels + dimmed offline followed channels (or popular lives when logged out)
                     let active_cid = self.current_live_channel_id().map(str::to_owned);
-                    let source: &[LiveSummary] = if !self.following_lives.is_empty() {
+                    let logged_in = self.is_logged_in();
+                    let live_source: &[LiveSummary] = if logged_in {
                         &self.following_lives
                     } else {
                         &self.sidebar_lives
+                    };
+                    let mut live_ids: HashSet<String> = HashSet::new();
+                    for l in live_source {
+                        if let Some(cid) = l.channel.as_ref().and_then(|c| c.channel_id.as_ref()) {
+                            live_ids.insert(cid.clone());
+                        }
+                    }
+                    let offline_source: Vec<ChannelDetail> = if logged_in {
+                        self.following_channels
+                            .iter()
+                            .filter(|c| {
+                                let cid = c.channel_id.as_deref().unwrap_or("");
+                                !cid.is_empty() && !live_ids.contains(cid)
+                            })
+                            .cloned()
+                            .collect()
+                    } else {
+                        Vec::new()
                     };
 
                     egui::ScrollArea::vertical()
@@ -106,7 +126,7 @@ impl StreamViewerApp {
                         .show(ui, |ui| {
                             ui.vertical_centered(|ui| {
                                 ui.spacing_mut().item_spacing.y = SPACE_2;
-                                for live in source.iter().take(12) {
+                                for live in live_source.iter().take(if logged_in { 64 } else { 12 }) {
                                     let Some(ch) = live.channel.as_ref() else {
                                         continue;
                                     };
@@ -135,13 +155,48 @@ impl StreamViewerApp {
                                         ctx,
                                         ring,
                                     );
-                                    let tip = format!("{ch_name} · {}", format_viewers(viewers));
+                                    let tip = format!(
+                                        "{ch_name} · {}\n우클릭: 채널(VOD) 열기",
+                                        format_viewers(viewers)
+                                    );
+                                    let resp = resp
+                                        .on_hover_cursor(CursorIcon::PointingHand)
+                                        .on_hover_text(tip);
+                                    if resp.secondary_clicked() {
+                                        clicked_channel = Some(ch_id.clone());
+                                    } else if resp.clicked() {
+                                        clicked_play = Some(ch_id.clone());
+                                    }
+                                }
+
+                                for ch in &offline_source {
+                                    let Some(ch_id) = ch.channel_id.as_ref() else {
+                                        continue;
+                                    };
+                                    let ch_name = ch.channel_name.as_deref().unwrap_or("Unknown");
+                                    let (av_rect, resp) =
+                                        ui.allocate_exact_size(Vec2::splat(36.0), Sense::click());
+                                    paint_circular_avatar(
+                                        ui,
+                                        av_rect,
+                                        ch.channel_image_url.as_deref(),
+                                        ch_name,
+                                        &mut self.thumbs,
+                                        ctx,
+                                        resp.hovered()
+                                            .then(|| Stroke::new(1.5, with_alpha(ACCENT, 0.6))),
+                                    );
+                                    ui.painter().circle_filled(
+                                        av_rect.center(),
+                                        18.0,
+                                        with_alpha(BG_PANEL, if resp.hovered() { 0.35 } else { 0.60 }),
+                                    );
                                     if resp
                                         .on_hover_cursor(CursorIcon::PointingHand)
-                                        .on_hover_text(tip)
+                                        .on_hover_text(format!("{ch_name} (오프라인 · 채널/VOD)"))
                                         .clicked()
                                     {
-                                        clicked_play = Some(ch_id.clone());
+                                        clicked_channel = Some(ch_id.clone());
                                     }
                                 }
                             });
@@ -155,6 +210,9 @@ impl StreamViewerApp {
             Stroke::new(1.0, border_hairline()),
         );
 
+        if let Some(ch_id) = clicked_channel {
+            self.open_channel_page(ch_id, ctx);
+        }
         if let Some(ch_id) = clicked_play {
             self.play_channel(ch_id, ctx);
         }
@@ -279,9 +337,7 @@ impl StreamViewerApp {
                                     .iter()
                                     .filter(|c| {
                                         let cid = c.channel_id.as_deref().unwrap_or("");
-                                        !cid.is_empty()
-                                            && !live_ids.contains(cid)
-                                            && c.open_live != Some(true)
+                                        !cid.is_empty() && !live_ids.contains(cid)
                                     })
                                     .cloned()
                                     .collect();
@@ -308,7 +364,7 @@ impl StreamViewerApp {
                                         if shown >= limit {
                                             break;
                                         }
-                                        if let Some(cid) = render_live_row(
+                                        if let Some(act) = render_live_row(
                                             ui,
                                             "sb_fol_live",
                                             live,
@@ -316,7 +372,12 @@ impl StreamViewerApp {
                                             &mut self.thumbs,
                                             ctx,
                                         ) {
-                                            clicked_play = Some(cid);
+                                            match act {
+                                                CardAction::Play(cid) => clicked_play = Some(cid),
+                                                CardAction::OpenChannel(cid) => {
+                                                    clicked_channel = Some(cid);
+                                                }
+                                            }
                                         }
                                         shown += 1;
                                     }
@@ -399,7 +460,7 @@ impl StreamViewerApp {
                             );
                             ui.add_space(SPACE_1);
                             for live in self.sidebar_lives.iter().take(10) {
-                                if let Some(cid) = render_live_row(
+                                if let Some(act) = render_live_row(
                                     ui,
                                     "sb_rec_live",
                                     live,
@@ -407,7 +468,12 @@ impl StreamViewerApp {
                                     &mut self.thumbs,
                                     ctx,
                                 ) {
-                                    clicked_play = Some(cid);
+                                    match act {
+                                        CardAction::Play(cid) => clicked_play = Some(cid),
+                                        CardAction::OpenChannel(cid) => {
+                                            clicked_channel = Some(cid);
+                                        }
+                                    }
                                 }
                             }
                         } else if self.sidebar_loading && self.sidebar_lives.is_empty() && !logged_in {
@@ -636,7 +702,7 @@ fn render_live_row(
     active_cid: Option<&str>,
     thumbs: &mut crate::image_cache::ThumbnailCache,
     ctx: &egui::Context,
-) -> Option<String> {
+) -> Option<CardAction> {
     let ch = live.channel.as_ref()?;
     let ch_id = ch.channel_id.as_ref()?;
     let ch_name = ch.channel_name.as_deref().unwrap_or("Unknown");
@@ -649,9 +715,26 @@ fn render_live_row(
     let row_w = ui.available_width();
     let row_h = 46.0;
     let row_id = ui.make_persistent_id((prefix, ch_id));
-    let (row_rect, resp) = ui.allocate_exact_size(Vec2::new(row_w, row_h), Sense::click());
-    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
-    let hover_t = ctx.animate_bool(row_id, resp.hovered());
+    let (row_rect, _) = ui.allocate_exact_size(Vec2::new(row_w, row_h), Sense::hover());
+
+    // Split hit areas: profile avatar -> channel page (VODs), rest of row -> live stream
+    let av_rect = Rect::from_min_size(
+        Pos2::new(row_rect.left() + 6.0, row_rect.center().y - 15.0),
+        Vec2::splat(30.0),
+    );
+    let body_rect = Rect::from_min_max(
+        Pos2::new(av_rect.right() + 2.0, row_rect.top()),
+        row_rect.max,
+    );
+    let av_resp = ui
+        .interact(av_rect, row_id.with("av"), Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text("채널 보기 (VOD)");
+    let body_resp = ui
+        .interact(body_rect, row_id.with("body"), Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand);
+    let hovered = av_resp.hovered() || body_resp.hovered();
+    let hover_t = ctx.animate_bool(row_id, hovered);
 
     if is_active || hover_t > 0.01 {
         let bg = if is_active {
@@ -673,10 +756,11 @@ fn render_live_row(
         );
     }
 
-    let av_rect = Rect::from_min_size(
-        Pos2::new(row_rect.left() + 6.0, row_rect.center().y - 15.0),
-        Vec2::splat(30.0),
-    );
+    let av_ring = if av_resp.hovered() || is_active {
+        Some(Stroke::new(1.5, ACCENT))
+    } else {
+        None
+    };
     paint_circular_avatar(
         ui,
         av_rect,
@@ -684,7 +768,7 @@ fn render_live_row(
         ch_name,
         thumbs,
         ctx,
-        is_active.then(|| Stroke::new(1.5, ACCENT)),
+        av_ring,
     );
 
     let viewer_galley = ui
@@ -758,7 +842,13 @@ fn render_live_row(
         .galley(Pos2::new(text_x, row_rect.top() + 24.0), sub_galley, TEXT_SECONDARY);
 
     ui.add_space(1.0);
-    resp.clicked().then(|| ch_id.clone())
+    if av_resp.clicked() {
+        Some(CardAction::OpenChannel(ch_id.clone()))
+    } else if body_resp.clicked() {
+        Some(CardAction::Play(ch_id.clone()))
+    } else {
+        None
+    }
 }
 
 fn render_offline_row(
@@ -797,9 +887,17 @@ fn render_offline_row(
         ctx,
         None,
     );
-    // Subtle dark scrim to indicate offline state
-    ui.painter()
-        .circle_filled(av_rect.center(), 14.0, with_alpha(BG_PANEL, 0.45));
+    // Dimmed overlay to clearly differentiate offline followed channels (matches real CHZZK)
+    ui.painter().circle_filled(
+        av_rect.center(),
+        14.0,
+        with_alpha(BG_PANEL, 0.62 - hover_t * 0.22),
+    );
+    ui.painter().circle_stroke(
+        av_rect.center(),
+        14.0,
+        Stroke::new(1.0, with_alpha(TEXT_MUTED, 0.35)),
+    );
 
     let text_x = av_rect.right() + SPACE_2;
     let mut name_job = LayoutJob::single_section(

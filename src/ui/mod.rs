@@ -539,7 +539,7 @@ impl StreamViewerApp {
             let ctx_c = ctx.clone();
             thread::spawn(move || {
                 let chs = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    chzzk_c.fetch_following_channels(40).map_err(|e| format!("{e:#}"))
+                    chzzk_c.fetch_following_channels(505).map_err(|e| format!("{e:#}"))
                 }))
                 .unwrap_or_else(|_| Err("팔로우 채널 조회 오류".into()));
                 let _ = tx_c.send(BgMessage::FollowingChannelsLoaded(chs));

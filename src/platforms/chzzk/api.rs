@@ -3,7 +3,7 @@ use parking_lot::RwLock;
 use serde::de::DeserializeOwned;
 use std::io::Read;
 use std::time::Duration;
-use ureq::tls::{TlsConfig, TlsProvider};
+use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
 use super::auth::NaverCookies;
 use crate::platforms::{PlatformKind, PlatformProvider};
@@ -29,6 +29,7 @@ impl ChzzkClient {
             .tls_config(
                 TlsConfig::builder()
                     .provider(TlsProvider::NativeTls)
+                    .root_certs(RootCerts::PlatformVerifier)
                     .build(),
             )
             .build();
@@ -123,7 +124,8 @@ impl ChzzkClient {
                     ch.channel_id = item.channel_id;
                 }
                 if ch.open_live.is_none() {
-                    ch.open_live = Some(item.live_info.is_some());
+                    // `liveInfo` is always present even for offline channels; live status lives in `streamer.openLive`.
+                    ch.open_live = item.streamer.and_then(|s| s.open_live);
                 }
                 Some(ch)
             })
@@ -896,6 +898,33 @@ mod tests {
         assert_eq!(summary.live_title.as_deref(), Some("팔로우 방송 제목"));
         assert_eq!(summary.concurrent_user_count, Some(8800));
         assert_eq!(summary.channel.unwrap().channel_name.as_deref(), Some("한동숙"));
+
+        // `/service/v1/channels/followings` real shape: offline rows still contain a non-null `liveInfo` object
+        let all_follow_json = r#"{
+            "code": 200,
+            "content": {
+                "followingList": [
+                    {
+                        "channelId": "11111111111111111111111111111111",
+                        "channel": { "channelId": "11111111111111111111111111111111", "channelName": "라이브채널" },
+                        "streamer": { "openLive": true },
+                        "liveInfo": { "liveTitle": "켜짐", "concurrentUserCount": 500, "liveCategoryValue": "talk" }
+                    },
+                    {
+                        "channelId": "22222222222222222222222222222222",
+                        "channel": { "channelId": "22222222222222222222222222222222", "channelName": "오프채널" },
+                        "streamer": { "openLive": false },
+                        "liveInfo": { "liveTitle": null, "concurrentUserCount": 0, "liveCategoryValue": "" }
+                    }
+                ]
+            }
+        }"#;
+        let all_follow: ApiResponse<crate::platforms::chzzk::models::ChannelsFollowingsContent> =
+            serde_json::from_str(all_follow_json).unwrap();
+        let items = all_follow.content.unwrap().following_list;
+        assert_eq!(items[0].streamer.as_ref().and_then(|s| s.open_live), Some(true));
+        assert_eq!(items[1].streamer.as_ref().and_then(|s| s.open_live), Some(false));
+        assert!(items[1].live_info.is_some());
 
         let ch_json = r#"{
             "code": 200,

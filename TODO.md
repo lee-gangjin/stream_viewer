@@ -7,7 +7,8 @@
 ## 1. 구현 완료 기능
 
 - [x] **치지직 API · 인증 연동 (`src/platforms/chzzk/`)**
-  - 인기·최신·카테고리·검색·팔로우 생방송 및 팔로잉 채널 전체(라이브+오프라인) 조회
+  - 인기·최신·카테고리·검색·팔로우 생방송 및 팔로잉 채널 전체(`size=505`, `streamer.openLive` 기준 라이브+오프라인) 조회
+  - `ureq` v3 `RootCerts::PlatformVerifier`(Windows OS 루트 저장소) 적용으로 `apis.naver.com` `neonplayer` TLS 오류 해결
   - 채널 VOD `최신순` / `인기순` 정렬 및 페이지네이션(`더보기`) 지원
   - `--login` WebView2 서브프로세스 기반 네이버 로그인 및 팔로우 추가/해제
 - [x] **영상 플레이어 — 라이브 & VOD (`src/player/mpv.rs`, `src/ui/player_bar.rs`)**

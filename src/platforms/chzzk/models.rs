@@ -223,9 +223,16 @@ pub struct ChannelsFollowingsContent {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct FollowingStreamerInfo {
+    pub open_live: Option<bool>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FollowingChannelItem {
     pub channel_id: Option<String>,
     pub channel: Option<ChannelDetail>,
+    pub streamer: Option<FollowingStreamerInfo>,
     pub live_info: Option<LiveInfoPayload>,
 }
 

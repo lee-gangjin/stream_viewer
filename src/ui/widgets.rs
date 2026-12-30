@@ -1444,7 +1444,8 @@ pub fn render_hero_bento_card(
     );
     let av_resp = ui
         .interact(av_rect, card_id.with("av"), Sense::click())
-        .on_hover_cursor(CursorIcon::PointingHand);
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text("채널 보기 (VOD)");
     paint_circular_avatar(
         ui,
         av_rect,
@@ -1486,9 +1487,19 @@ pub fn render_hero_bento_card(
         TEXT_SECONDARY,
     );
     let name_w = name_galley.size().x.min(text_w * 0.6);
+    let name_rect = Rect::from_min_size(Pos2::new(text_x, sub_y), Vec2::new(name_w, 16.0));
+    let name_resp = ui
+        .interact(name_rect, card_id.with("name"), Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text("채널 보기 (VOD)");
+    let name_col = if name_resp.hovered() {
+        ACCENT
+    } else {
+        TEXT_SECONDARY
+    };
     ui.painter()
-        .with_clip_rect(Rect::from_min_size(Pos2::new(text_x, sub_y), Vec2::new(name_w, 16.0)))
-        .galley(Pos2::new(text_x, sub_y), name_galley, TEXT_SECONDARY);
+        .with_clip_rect(name_rect)
+        .galley(Pos2::new(text_x, sub_y), name_galley, name_col);
     let mut cx = text_x + name_w + 5.0;
     if ch.verified_mark == Some(true) && cx + 12.0 < rect.right() - pad {
         paint_verified_mark(ui.painter(), Pos2::new(cx + 4.0, sub_y + 7.5));
@@ -1513,7 +1524,7 @@ pub fn render_hero_bento_card(
         ui.painter().galley(Pos2::new(cx, sub_y), cat_galley, ACCENT);
     }
 
-    if av_resp.clicked() {
+    if av_resp.clicked() || name_resp.clicked() {
         Some(CardAction::OpenChannel(ch_id.clone()))
     } else if thumb_resp.clicked() {
         Some(CardAction::Play(ch_id.clone()))

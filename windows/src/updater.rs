@@ -446,7 +446,10 @@ fn spawn_update_helper(
     exe_path: &Path,
 ) -> Result<()> {
     use std::os::windows::process::CommandExt;
-    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    use std::process::Stdio;
+    // CREATE_NO_WINDOW (not DETACHED_PROCESS): powershell.exe exits silently with code 0
+    // without running the script when spawned with DETACHED_PROCESS from a GUI subsystem app.
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 
     let ready_file = work_dir.join("helper-ready");
@@ -460,15 +463,16 @@ fn spawn_update_helper(
     [Parameter(Mandatory=$true)][string]$ReadyFile,
     [Parameter(Mandatory=$true)][string]$WorkDir
 )
-Set-Content -Path $ReadyFile -Value "ready" -Encoding UTF8 -Force
+$ErrorActionPreference = "Stop"
+Set-Content -LiteralPath $ReadyFile -Value "ready" -Encoding UTF8 -Force
 for ($i = 0; $i -lt 120; $i++) {
     if (-not (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue)) { break }
     Start-Sleep -Milliseconds 250
 }
 for ($attempt = 0; $attempt -lt 20; $attempt++) {
     try {
-        Get-ChildItem -Path $SourceDir -Force | ForEach-Object {
-            Copy-Item -Path $_.FullName -Destination $InstallDir -Recurse -Force
+        Get-ChildItem -LiteralPath $SourceDir -Force | ForEach-Object {
+            Copy-Item -LiteralPath $_.FullName -Destination $InstallDir -Recurse -Force -ErrorAction Stop
         }
         break
     } catch {
@@ -478,12 +482,12 @@ for ($attempt = 0; $attempt -lt 20; $attempt++) {
 }
 Start-Process -FilePath $ExePath -WorkingDirectory $InstallDir
 Start-Sleep -Milliseconds 800
-Remove-Item -Path $WorkDir -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath $WorkDir -Recurse -Force -ErrorAction SilentlyContinue
 "#;
     fs::write(&script_path, script).context("업데이트 헬퍼 스크립트 생성 실패")?;
 
     let parent_pid = std::process::id().to_string();
-    Command::new("powershell.exe")
+    let mut child = Command::new("powershell.exe")
         .args([
             "-NoProfile",
             "-NonInteractive",
@@ -504,11 +508,14 @@ Remove-Item -Path $WorkDir -Recurse -Force -ErrorAction SilentlyContinue
         .arg(&ready_file)
         .arg("-WorkDir")
         .arg(work_dir)
-        .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
         .spawn()
         .context("업데이트 헬퍼 실행 실패")?;
 
-    wait_for_helper_ready(&ready_file, Duration::from_secs(10))
+    wait_for_helper_ready(&mut child, &ready_file, Duration::from_secs(10))
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -539,7 +546,7 @@ sleep 1
 rm -rf "$WORKDIR"
 "#;
     fs::write(&script_path, script)?;
-    Command::new("sh")
+    let mut child = Command::new("sh")
         .arg(&script_path)
         .arg(std::process::id().to_string())
         .arg(extract_dir)
@@ -550,14 +557,24 @@ rm -rf "$WORKDIR"
         .spawn()
         .context("업데이트 헬퍼 실행 실패")?;
 
-    wait_for_helper_ready(&ready_file, Duration::from_secs(10))
+    wait_for_helper_ready(&mut child, &ready_file, Duration::from_secs(10))
 }
 
-fn wait_for_helper_ready(ready_file: &Path, timeout: Duration) -> Result<()> {
+fn wait_for_helper_ready(
+    child: &mut std::process::Child,
+    ready_file: &Path,
+    timeout: Duration,
+) -> Result<()> {
     let start = Instant::now();
     while start.elapsed() < timeout {
         if ready_file.exists() {
             return Ok(());
+        }
+        if let Some(status) = child.try_wait()? {
+            if ready_file.exists() {
+                return Ok(());
+            }
+            bail!("업데이트 헬퍼가 준비 신호 없이 종료되었습니다 (코드: {status}).");
         }
         thread::sleep(Duration::from_millis(100));
     }

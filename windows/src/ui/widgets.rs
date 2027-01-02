@@ -905,52 +905,78 @@ pub fn error_banner(
         .corner_radius(CornerRadius::same(RADIUS_CONTROL))
         .inner_margin(egui::Margin::symmetric(SPACE_3 as i8, SPACE_2 as i8))
         .show(ui, |ui| {
+            let dot_space = 16.0;
+            let mut right_w = 0.0;
+            if dismissible {
+                right_w += 24.0;
+            }
+            if let Some(lbl) = retry_label {
+                if dismissible {
+                    right_w += SPACE_2;
+                }
+                right_w += measure_text(ui, lbl, bold_font(FONT_META)).x + 22.0;
+            }
+            let gap = if right_w > 0.0 { SPACE_2 } else { 0.0 };
+            let text_w = (ui.available_width() - dot_space - right_w - gap).max(60.0);
+
             ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
                 ui.painter().circle_filled(
                     Pos2::new(ui.cursor().left() + 5.0, ui.cursor().center().y),
                     4.0,
                     DANGER,
                 );
-                ui.add_space(12.0);
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(message)
-                            .font(font(FONT_BODY))
-                            .color(TEXT_PRIMARY),
-                    )
-                    .wrap(),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if dismissible {
-                        let r = icon_button(
-                            ui,
-                            ui.make_persistent_id((id_salt, "dismiss")),
-                            Vec2::splat(24.0),
-                            true,
-                            None,
-                            |p, c, col| paint_icon_close(p, c, 4.0, col),
+                ui.add_space(dot_space);
+                ui.allocate_ui_with_layout(
+                    Vec2::new(text_w, 0.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_width(text_w);
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(message)
+                                    .font(font(FONT_BODY))
+                                    .color(TEXT_PRIMARY),
+                            )
+                            .wrap(),
                         );
-                        if r.clicked() {
-                            dismiss = true;
+                    },
+                );
+                if right_w > 0.0 {
+                    ui.add_space(gap);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = SPACE_2;
+                        if dismissible {
+                            let r = icon_button(
+                                ui,
+                                ui.make_persistent_id((id_salt, "dismiss")),
+                                Vec2::splat(24.0),
+                                true,
+                                None,
+                                |p, c, col| paint_icon_close(p, c, 4.0, col),
+                            );
+                            if r.clicked() {
+                                dismiss = true;
+                            }
                         }
-                    }
-                    if let Some(lbl) = retry_label
-                        && pill_button_sized(
-                            ui,
-                            ui.make_persistent_id((id_salt, "retry")),
-                            lbl,
-                            false,
-                            true,
-                            PillStyle::Danger,
-                            26.0,
-                            10.0,
-                            FONT_META,
-                        )
-                        .clicked()
-                    {
-                        retry = true;
-                    }
-                });
+                        if let Some(lbl) = retry_label
+                            && pill_button_sized(
+                                ui,
+                                ui.make_persistent_id((id_salt, "retry")),
+                                lbl,
+                                false,
+                                true,
+                                PillStyle::Danger,
+                                26.0,
+                                10.0,
+                                FONT_META,
+                            )
+                            .clicked()
+                        {
+                            retry = true;
+                        }
+                    });
+                }
             });
         });
 

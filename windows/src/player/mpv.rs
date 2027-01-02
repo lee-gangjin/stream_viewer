@@ -36,6 +36,7 @@ const MPV_RENDER_PARAM_OPENGL_INIT_PARAMS: c_int = 2;
 const MPV_RENDER_PARAM_OPENGL_FBO: c_int = 3;
 const MPV_RENDER_PARAM_FLIP_Y: c_int = 4;
 const MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME: c_int = 12;
+const MPV_RENDER_PARAM_SKIP_RENDERING: c_int = 13;
 
 const MPV_RENDER_UPDATE_FRAME: u64 = 1;
 
@@ -492,6 +493,45 @@ impl MpvRenderBridge {
         }
     }
 
+    /// Drain pending render updates without drawing when video is hidden (other tab / radio mode),
+    /// preventing libmpv's render queue from stalling audio playback.
+    pub fn skip_frame(&self, gl: &glow::Context, clip: egui::epaint::ViewportInPixels) {
+        if !self.needs_render.swap(false, Ordering::AcqRel) {
+            return;
+        }
+        let update_flags = unsafe { (self.api.mpv_render_context_update)(self.render_ctx) };
+        if (update_flags & MPV_RENDER_UPDATE_FRAME) == 0 {
+            return;
+        }
+        unsafe {
+            let mut skip: c_int = 1;
+            let mut block_target: c_int = 0;
+            let mut params = [
+                mpv_render_param {
+                    kind: MPV_RENDER_PARAM_SKIP_RENDERING,
+                    data: (&raw mut skip).cast(),
+                },
+                mpv_render_param {
+                    kind: MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME,
+                    data: (&raw mut block_target).cast(),
+                },
+                mpv_render_param {
+                    kind: MPV_RENDER_PARAM_INVALID,
+                    data: std::ptr::null_mut(),
+                },
+            ];
+            (self.api.mpv_render_context_render)(self.render_ctx, params.as_mut_ptr());
+            gl.enable(glow::SCISSOR_TEST);
+            gl.scissor(
+                clip.left_px,
+                clip.from_bottom_px,
+                clip.width_px.max(0),
+                clip.height_px.max(0),
+            );
+            (self.api.mpv_render_context_report_swap)(self.render_ctx);
+        }
+    }
+
     pub fn release_gl(&self, gl: &glow::Context) {
         if let Some(old) = self.fbo.lock().take() {
             unsafe { old.destroy(gl) };
@@ -532,7 +572,7 @@ impl MpvPlayer {
             ("profile", "low-latency"),
             ("framedrop", "vo"),
             ("video-sync", "audio"),
-            ("audio-buffer", "0.05"),
+            ("audio-buffer", "0.2"),
             ("scale", "spline36"),
             ("dscale", "spline36"),
             ("cscale", "spline36"),
@@ -761,6 +801,7 @@ impl MpvPlayer {
 
         if is_vod {
             self.set_property_str("profile", "default");
+            self.set_property_str("audio-buffer", "0.2");
             self.set_property_str("demuxer-max-bytes", "32MiB");
             self.set_property_str("demuxer-max-back-bytes", "8MiB");
             self.set_property_str("cache-secs", "10");
@@ -768,6 +809,8 @@ impl MpvPlayer {
             self.set_property_str("demuxer-lavf-o", "");
         } else {
             self.set_property_str("profile", "low-latency");
+            // Re-apply after profile=low-latency, which resets audio-buffer to 0 and causes dropouts.
+            self.set_property_str("audio-buffer", "0.2");
             self.set_property_str("demuxer-max-bytes", "4MiB");
             self.set_property_str("demuxer-max-back-bytes", "1MiB");
             self.set_property_str("cache-secs", "0.5");

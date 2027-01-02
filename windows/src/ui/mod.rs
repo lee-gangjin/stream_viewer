@@ -1219,6 +1219,23 @@ impl eframe::App for StreamViewerApp {
             MainView::Player => self.render_player(ui, &ctx, is_fullscreen),
         }
 
+        // Keep draining libmpv render updates when video isn't visible so audio doesn't stall.
+        if let Some(player) = &self.player {
+            let pb_state = player.state();
+            if pb_state.has_video && (self.view != MainView::Player || pb_state.audio_only) {
+                let bridge = player.bridge();
+                let cb_rect =
+                    egui::Rect::from_min_size(ui.painter().clip_rect().min, Vec2::splat(1.0));
+                let cb = egui::PaintCallback {
+                    rect: cb_rect,
+                    callback: Arc::new(eframe::egui_glow::CallbackFn::new(move |info, painter| {
+                        bridge.skip_frame(painter.gl(), info.clip_rect_in_pixels());
+                    })),
+                };
+                ui.painter().add(cb);
+            }
+        }
+
         self.render_global_auth_toast(&ctx);
         self.render_update_dialog(&ctx);
     }

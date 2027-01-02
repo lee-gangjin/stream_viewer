@@ -508,6 +508,11 @@ impl StreamViewerApp {
                         let show_don = self.chat_show_donations;
 
                         let force_bottom = std::mem::take(&mut self.chat_scroll_to_bottom);
+                        let scroll_id = ui.make_persistent_id("chat_messages_scroll");
+                        if force_bottom {
+                            // Clear residual scroll momentum and restore sticky-to-end state.
+                            egui::scroll_area::State::default().store(ctx, scroll_id);
+                        }
                         let mut scroll_area = egui::ScrollArea::vertical()
                             .id_salt("chat_messages_scroll")
                             .stick_to_bottom(self.chat_auto_scroll)
@@ -574,18 +579,36 @@ impl StreamViewerApp {
                                 ui.add_space(SPACE_2);
                             });
 
-                        // Detect user scrolling up to pause smart auto-scroll
-                        if !force_bottom {
-                            let max_scroll_y =
-                                (scroll_out.content_size.y - scroll_out.inner_rect.height()).max(0.0);
-                            let dist_from_bottom = max_scroll_y - scroll_out.state.clamped_offset().y;
-                            if max_scroll_y > 20.0 && dist_from_bottom > 60.0 {
-                                self.chat_auto_scroll = false;
-                            } else if dist_from_bottom <= 12.0 {
-                                self.chat_auto_scroll = true;
-                            }
-                        } else {
+                        // Only exit auto-scroll when the user actually scrolls up; keep pinned
+                        // through message bursts, emoji height changes, and float rounding.
+                        let prev_offset_key = scroll_out.id.with("prev_offset_y");
+                        let prev_offset_y: Option<f32> = ctx.data(|d| d.get_temp(prev_offset_key));
+                        let cur_offset_y = scroll_out.state.clamped_offset().y;
+                        let max_scroll_y =
+                            (scroll_out.content_size.y - scroll_out.inner_rect.height()).max(0.0);
+                        let dist_from_bottom = (max_scroll_y - cur_offset_y).max(0.0);
+                        ctx.data_mut(|d| d.insert_temp(prev_offset_key, cur_offset_y));
+
+                        if force_bottom {
                             ctx.request_repaint();
+                        } else if self.chat_auto_scroll {
+                            let wheel_up_in_feed = ctx.input(|i| {
+                                let in_feed =
+                                    i.pointer.hover_pos().is_some_and(|p| feed_rect.contains(p));
+                                in_feed && i.smooth_scroll_delta.y > 0.0
+                            });
+                            let dragged_up = prev_offset_y
+                                .is_some_and(|prev| cur_offset_y < prev - 0.5 && dist_from_bottom > 2.0);
+                            if wheel_up_in_feed || dragged_up {
+                                if max_scroll_y > 20.0 && dist_from_bottom > 24.0 {
+                                    self.chat_auto_scroll = false;
+                                }
+                            } else if dist_from_bottom > 2.0 {
+                                self.chat_scroll_to_bottom = true;
+                                ctx.request_repaint();
+                            }
+                        } else if dist_from_bottom <= 16.0 {
+                            self.chat_auto_scroll = true;
                         }
 
                         if !self.chat_auto_scroll {

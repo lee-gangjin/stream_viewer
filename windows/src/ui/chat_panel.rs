@@ -655,7 +655,11 @@ impl StreamViewerApp {
         );
 
         if close_chat {
-            self.show_chat = false;
+            if self.cinema_mode {
+                self.cinema_chat_open = false;
+            } else {
+                self.show_chat = false;
+            }
         }
         if trigger_login {
             self.start_login(ctx);

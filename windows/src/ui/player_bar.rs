@@ -18,10 +18,10 @@ use super::theme::{
 };
 use super::widgets::{
     PillStyle, allocate_badge, custom_volume_slider, error_banner, icon_button, notice_banner,
-    paint_badge, paint_badge_right_aligned, paint_bottom_scrim, paint_icon_close,
-    paint_icon_fullscreen, paint_icon_gear, paint_icon_link, paint_icon_mini_player,
-    paint_icon_pin, paint_icon_play_pause, paint_icon_skip, paint_icon_stop, paint_icon_theater,
-    paint_icon_volume, paint_top_scrim, pill_button_sized,
+    paint_badge, paint_badge_right_aligned, paint_bottom_scrim, paint_icon_cinema,
+    paint_icon_close, paint_icon_fullscreen, paint_icon_gear, paint_icon_link,
+    paint_icon_mini_player, paint_icon_pin, paint_icon_play_pause, paint_icon_skip,
+    paint_icon_stop, paint_icon_theater, paint_icon_volume, paint_top_scrim, pill_button_sized,
 };
 use super::{MainView, StreamViewerApp};
 
@@ -33,7 +33,7 @@ impl StreamViewerApp {
         let is_vod = self.current_media.as_ref().is_some_and(ResolvedMedia::is_vod);
 
         // Windowed mode: CHZZK-style stream/VOD info bar docked directly below video
-        if !is_fullscreen && !self.theater_mode && self.current_media.is_some() {
+        if !is_fullscreen && !self.theater_mode && !self.cinema_mode && self.current_media.is_some() {
             self.render_player_info_bar(ui, ctx);
         }
 
@@ -138,6 +138,7 @@ impl StreamViewerApp {
                 // Subtle top-right LIVE badge in windowed mode (mirrors real CHZZK player)
                 if !is_fullscreen
                     && !self.theater_mode
+                    && !self.cinema_mode
                     && !is_vod
                     && pb_state.has_video
                     && controls_alpha < 0.25
@@ -296,7 +297,7 @@ impl StreamViewerApp {
                         ui.horizontal_centered(|ui| {
                             ui.spacing_mut().item_spacing.x = SPACE_2;
 
-                            if (is_fullscreen || self.theater_mode)
+                            if (is_fullscreen || self.theater_mode || self.cinema_mode)
                                 && let Some(media) = &self.current_media
                             {
                                 let (badge_txt, badge_bg) = match media {
@@ -401,6 +402,8 @@ impl StreamViewerApp {
                                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
                             }
                             self.theater_mode = false;
+                            self.cinema_mode = false;
+                            self.cinema_chat_open = false;
                             self.view = MainView::Home;
                         }
                         if let Some(ch_id) = open_channel {
@@ -408,6 +411,8 @@ impl StreamViewerApp {
                                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
                             }
                             self.theater_mode = false;
+                            self.cinema_mode = false;
+                            self.cinema_chat_open = false;
                             self.open_channel_page(ch_id, ctx);
                         }
                     });
@@ -930,7 +935,8 @@ impl StreamViewerApp {
 
                 // Chat toggle (C) — live only
                 if !is_vod {
-                    let chat_label = if self.show_chat {
+                    let chat_on = self.chat_visible();
+                    let chat_label = if chat_on {
                         "채팅 켜짐 (C)"
                     } else {
                         "채팅 (C)"
@@ -939,14 +945,14 @@ impl StreamViewerApp {
                         ui,
                         ui.make_persistent_id("pb_chat_toggle"),
                         chat_label,
-                        self.show_chat,
+                        chat_on,
                         true,
                         alpha,
                     )
                     .on_hover_text("채팅 패널 열기/닫기 (C)")
                     .clicked()
                     {
-                        self.show_chat = !self.show_chat;
+                        self.toggle_chat();
                     }
                 }
 
@@ -964,6 +970,28 @@ impl StreamViewerApp {
                     .clicked()
                     {
                         self.enter_mini_player(ctx);
+                    }
+                }
+
+                // Cinema / in-window fullscreen mode (E)
+                if !is_fullscreen {
+                    let cinema_on = self.cinema_mode;
+                    if icon_button(
+                        ui,
+                        ui.make_persistent_id("pb_cinema"),
+                        Vec2::splat(30.0),
+                        true,
+                        Some(alpha),
+                        |p, c, col| paint_icon_cinema(p, c, cinema_on, col),
+                    )
+                    .on_hover_text(if cinema_on {
+                        "영화관 모드 종료 (E / Esc)"
+                    } else {
+                        "영화관 모드 (E) · 채팅은 C"
+                    })
+                    .clicked()
+                    {
+                        self.toggle_cinema_mode(ctx);
                     }
                 }
 
@@ -985,6 +1013,8 @@ impl StreamViewerApp {
                     })
                     .clicked()
                     {
+                        self.cinema_mode = false;
+                        self.cinema_chat_open = false;
                         self.theater_mode = !self.theater_mode;
                     }
                 }
@@ -1109,7 +1139,7 @@ impl StreamViewerApp {
                         );
                         ui.label(
                             egui::RichText::new(
-                                "Space 재생 · M 음소거 · ↑↓ 볼륨\n←→ VOD 10초 · W 극장 · C 채팅\nJ 채팅입력 · T 사이드바 · I 미니 · A 고정 · F 전체",
+                                "Space 재생 · M 음소거 · ↑↓ 볼륨\n←→ VOD 10초 · W 극장 · E 영화관\nC 채팅 · J 채팅입력 · T 사이드바\nI 미니 · A 고정 · F 전체",
                             )
                             .font(font(FONT_META))
                             .color(TEXT_MUTED),

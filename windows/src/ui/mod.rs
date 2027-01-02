@@ -178,6 +178,8 @@ pub struct StreamViewerApp {
     pub(crate) show_sidebar: bool,
     pub(crate) show_chat: bool,
     pub(crate) theater_mode: bool,
+    pub(crate) cinema_mode: bool,
+    pub(crate) cinema_chat_open: bool,
     pub(crate) always_on_top: bool,
     pub(crate) chat_session: Option<ChatSession>,
     pub(crate) chat_input: String,
@@ -269,6 +271,8 @@ impl StreamViewerApp {
             show_sidebar: true,
             show_chat: true,
             theater_mode: false,
+            cinema_mode: false,
+            cinema_chat_open: false,
             always_on_top: false,
             chat_session: None,
             chat_input: String::new(),
@@ -389,6 +393,8 @@ impl StreamViewerApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
         }
         self.theater_mode = false;
+        self.cinema_mode = false;
+        self.cinema_chat_open = false;
         self.view = match self.last_browse_view {
             MainView::Channel if self.channel_page.is_some() => MainView::Channel,
             _ => MainView::Home,
@@ -404,6 +410,39 @@ impl StreamViewerApp {
         self.stream_error = None;
         self.player_notice = None;
         self.vod_seek_drag = None;
+        self.cinema_mode = false;
+        self.cinema_chat_open = false;
+    }
+
+    pub(crate) fn chat_visible(&self) -> bool {
+        if self.cinema_mode {
+            self.cinema_chat_open
+        } else {
+            self.show_chat
+        }
+    }
+
+    pub(crate) fn toggle_chat(&mut self) {
+        if self.cinema_mode {
+            self.cinema_chat_open = !self.cinema_chat_open;
+        } else {
+            self.show_chat = !self.show_chat;
+        }
+    }
+
+    pub(crate) fn toggle_cinema_mode(&mut self, ctx: &egui::Context) {
+        if self.cinema_mode {
+            self.cinema_mode = false;
+            self.cinema_chat_open = false;
+        } else {
+            let is_fs = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+            if is_fs {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+            }
+            self.theater_mode = false;
+            self.cinema_mode = true;
+            self.cinema_chat_open = false;
+        }
     }
 
     pub(crate) fn add_recent_search(&mut self, query: &str) {
@@ -1119,6 +1158,7 @@ impl StreamViewerApp {
         }
         let mut toggle_aot = false;
         let mut toggle_mini = false;
+        let mut toggle_cinema = false;
         let is_vod = self.current_media.as_ref().is_some_and(ResolvedMedia::is_vod);
         ctx.input(|i| {
             if i.key_pressed(egui::Key::Space)
@@ -1163,24 +1203,36 @@ impl StreamViewerApp {
                     self.last_pointer_move = Instant::now();
                 }
             }
-            if i.key_pressed(egui::Key::T) && !self.theater_mode {
+            if i.key_pressed(egui::Key::T) && !self.theater_mode && !self.cinema_mode {
                 self.show_sidebar = !self.show_sidebar;
             }
             if i.key_pressed(egui::Key::A) {
                 toggle_aot = true;
             }
             if i.key_pressed(egui::Key::W) && self.view == MainView::Player {
+                self.cinema_mode = false;
+                self.cinema_chat_open = false;
                 self.theater_mode = !self.theater_mode;
                 self.last_pointer_move = Instant::now();
             }
+            if i.key_pressed(egui::Key::E) && self.view == MainView::Player {
+                toggle_cinema = true;
+            }
+            if i.key_pressed(egui::Key::Escape)
+                && self.view == MainView::Player
+                && self.cinema_mode
+                && !i.viewport().fullscreen.unwrap_or(false)
+            {
+                toggle_cinema = true;
+            }
             if i.key_pressed(egui::Key::C) && self.view == MainView::Player && !is_vod {
-                self.show_chat = !self.show_chat;
+                self.toggle_chat();
                 self.last_pointer_move = Instant::now();
             }
             if i.key_pressed(egui::Key::J)
                 && self.view == MainView::Player
                 && !is_vod
-                && self.show_chat
+                && self.chat_visible()
                 && self.is_logged_in()
             {
                 self.chat_focus_requested = true;
@@ -1195,6 +1247,10 @@ impl StreamViewerApp {
         });
         if toggle_aot {
             self.toggle_always_on_top(ctx);
+        }
+        if toggle_cinema {
+            self.toggle_cinema_mode(ctx);
+            self.last_pointer_move = Instant::now();
         }
         if toggle_mini {
             if self.view == MainView::Player {
@@ -1255,17 +1311,18 @@ impl eframe::App for StreamViewerApp {
 
         let is_fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
         let is_vod = self.current_media.as_ref().is_some_and(ResolvedMedia::is_vod);
+        let in_cinema = self.view == MainView::Player && self.cinema_mode;
         let hide_chrome_for_theater = self.view == MainView::Player && self.theater_mode;
 
-        if !is_fullscreen {
+        if !is_fullscreen && !in_cinema {
             self.render_top_bar(ui, &ctx);
         }
 
-        if !is_fullscreen && !hide_chrome_for_theater {
+        if !is_fullscreen && !in_cinema && !hide_chrome_for_theater {
             self.render_sidebar(ui, &ctx);
         }
 
-        if self.view == MainView::Player && self.show_chat && !is_vod && !is_fullscreen {
+        if self.view == MainView::Player && self.chat_visible() && !is_vod && !is_fullscreen {
             self.render_chat_panel(ui, &ctx);
         }
 

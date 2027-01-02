@@ -796,6 +796,36 @@ pub fn paint_icon_mini_player(painter: &egui::Painter, c: Pos2, color: Color32) 
     painter.rect_filled(pip, CornerRadius::same(1), color);
 }
 
+pub fn paint_icon_cinema(painter: &egui::Painter, c: Pos2, active: bool, color: Color32) {
+    let rect = Rect::from_center_size(c, Vec2::new(16.0, 11.5));
+    let stroke_col = if active { ACCENT } else { color };
+    let fill = if active {
+        with_alpha(ACCENT, 0.28)
+    } else {
+        Color32::TRANSPARENT
+    };
+    painter.rect(
+        rect,
+        CornerRadius::same(2),
+        fill,
+        Stroke::new(1.6, stroke_col),
+        StrokeKind::Inside,
+    );
+    // Inner play-area corners signifying full in-window expansion
+    let inner = rect.shrink2(Vec2::new(3.0, 2.5));
+    let s = Stroke::new(1.4, stroke_col);
+    let arm = 2.6;
+    for (p, dx, dy) in [
+        (inner.left_top(), 1.0, 1.0),
+        (inner.right_top(), -1.0, 1.0),
+        (inner.left_bottom(), 1.0, -1.0),
+        (inner.right_bottom(), -1.0, -1.0),
+    ] {
+        painter.line_segment([p, Pos2::new(p.x + dx * arm, p.y)], s);
+        painter.line_segment([p, Pos2::new(p.x, p.y + dy * arm)], s);
+    }
+}
+
 pub fn paint_icon_download(painter: &egui::Painter, c: Pos2, color: Color32) {
     let s = Stroke::new(1.7, color);
     painter.line_segment([Pos2::new(c.x, c.y - 6.0), Pos2::new(c.x, c.y + 2.5)], s);

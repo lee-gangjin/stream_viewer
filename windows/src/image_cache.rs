@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Read;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, ColorImage, TextureHandle, TextureOptions};
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
@@ -12,6 +12,7 @@ use crate::platforms::chzzk::api::CHZZK_USER_AGENT;
 const MAX_CACHED_TEXTURES: usize = 384;
 const MAX_IN_FLIGHT: usize = 6;
 const MAX_IMAGE_DIM: u32 = 480;
+const FAILED_RETRY_AFTER: Duration = Duration::from_secs(45);
 
 struct LoadedThumb {
     url: String,
@@ -29,7 +30,7 @@ pub struct ThumbnailCache {
     textures: HashMap<String, CachedTexture>,
     order: VecDeque<String>,
     in_flight: HashSet<String>,
-    failed: HashSet<String>,
+    failed: HashMap<String, Instant>,
     frame: u64,
     tx: Sender<LoadedThumb>,
     rx: Receiver<LoadedThumb>,
@@ -52,7 +53,7 @@ impl ThumbnailCache {
             textures: HashMap::new(),
             order: VecDeque::new(),
             in_flight: HashSet::new(),
-            failed: HashSet::new(),
+            failed: HashMap::new(),
             frame: 0,
             tx,
             rx,
@@ -65,7 +66,10 @@ impl ThumbnailCache {
         while let Ok(item) = self.rx.try_recv() {
             self.in_flight.remove(&item.url);
             let Some(color_image) = item.image else {
-                self.failed.insert(item.url);
+                if self.failed.len() >= 256 {
+                    self.failed.retain(|_, t| t.elapsed() < FAILED_RETRY_AFTER);
+                }
+                self.failed.insert(item.url, Instant::now());
                 continue;
             };
 
@@ -114,10 +118,13 @@ impl ThumbnailCache {
             entry.last_used_frame = self.frame;
             return Some(&entry.handle);
         }
-        if self.failed.contains(url)
-            || self.in_flight.contains(url)
-            || self.in_flight.len() >= MAX_IN_FLIGHT
-        {
+        if let Some(failed_at) = self.failed.get(url) {
+            if failed_at.elapsed() < FAILED_RETRY_AFTER {
+                return None;
+            }
+            self.failed.remove(url);
+        }
+        if self.in_flight.contains(url) || self.in_flight.len() >= MAX_IN_FLIGHT {
             return None;
         }
 

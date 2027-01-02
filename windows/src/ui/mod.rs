@@ -120,6 +120,36 @@ enum BgMessage {
     UpdateInstallFinished(Result<(), String>),
 }
 
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct AppSettings {
+    volume: f64,
+    muted: bool,
+    preferred_height: Option<i64>,
+    use_llhls: bool,
+    show_chat: bool,
+    show_sidebar: bool,
+    chat_font_large: bool,
+    chat_show_timestamps: bool,
+    chat_show_donations: bool,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            volume: 80.0,
+            muted: false,
+            preferred_height: None,
+            use_llhls: true,
+            show_chat: true,
+            show_sidebar: true,
+            chat_font_large: false,
+            chat_show_timestamps: false,
+            chat_show_donations: true,
+        }
+    }
+}
+
 pub struct StreamViewerApp {
     pub(crate) chzzk: Arc<ChzzkClient>,
     pub(crate) player: Option<MpvPlayer>,
@@ -196,6 +226,7 @@ pub struct StreamViewerApp {
     pub(crate) update_state: UpdateUiState,
     pub(crate) update_available_badge: bool,
 
+    last_saved_settings: AppSettings,
     bg_tx: Sender<BgMessage>,
     bg_rx: Receiver<BgMessage>,
 }
@@ -210,10 +241,16 @@ impl StreamViewerApp {
         let has_cookies = initial_cookies.is_some();
         let chzzk = Arc::new(ChzzkClient::new(initial_cookies.as_ref()));
 
+        let settings = load_app_settings();
+
         let (player, player_init_error) = match (&cc.gl, &cc.get_proc_address) {
             (Some(gl), Some(get_proc)) => {
                 match MpvPlayer::new(Arc::clone(gl), Arc::clone(get_proc), cc.egui_ctx.clone()) {
-                    Ok(p) => (Some(p), None),
+                    Ok(p) => {
+                        p.set_volume(settings.volume);
+                        p.set_muted(settings.muted);
+                        (Some(p), None)
+                    }
                     Err(e) => (None, Some(format!("{e:#}"))),
                 }
             }
@@ -265,20 +302,20 @@ impl StreamViewerApp {
             stream_error: None,
             player_notice: None,
             current_media: None,
-            use_llhls: true,
-            preferred_height: None,
+            use_llhls: settings.use_llhls,
+            preferred_height: settings.preferred_height,
             applied_preferred_for_url: None,
-            show_sidebar: true,
-            show_chat: true,
+            show_sidebar: settings.show_sidebar,
+            show_chat: settings.show_chat,
             theater_mode: false,
             cinema_mode: false,
             cinema_chat_open: false,
             always_on_top: false,
             chat_session: None,
             chat_input: String::new(),
-            chat_font_large: false,
-            chat_show_timestamps: false,
-            chat_show_donations: true,
+            chat_font_large: settings.chat_font_large,
+            chat_show_timestamps: settings.chat_show_timestamps,
+            chat_show_donations: settings.chat_show_donations,
             chat_auto_scroll: true,
             chat_scroll_to_bottom: false,
             chat_focus_requested: false,
@@ -287,6 +324,7 @@ impl StreamViewerApp {
             update_dialog_open: false,
             update_state: UpdateUiState::Idle,
             update_available_badge: false,
+            last_saved_settings: settings,
             bg_tx,
             bg_rx,
         };
@@ -1362,11 +1400,78 @@ impl eframe::App for StreamViewerApp {
 
         self.render_global_auth_toast(&ctx);
         self.render_update_dialog(&ctx);
+        self.save_settings_if_changed();
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.save_settings_if_changed();
         self.chat_session.take();
         self.player.take();
+    }
+}
+
+impl StreamViewerApp {
+    fn current_settings(&self) -> AppSettings {
+        let (volume, muted) = self
+            .player
+            .as_ref()
+            .map(|p| {
+                let st = p.state();
+                (st.volume.round().clamp(0.0, 100.0), st.muted)
+            })
+            .unwrap_or((self.last_saved_settings.volume, self.last_saved_settings.muted));
+        AppSettings {
+            volume,
+            muted,
+            preferred_height: self.preferred_height,
+            use_llhls: self.use_llhls,
+            show_chat: self.show_chat,
+            show_sidebar: self.show_sidebar,
+            chat_font_large: self.chat_font_large,
+            chat_show_timestamps: self.chat_show_timestamps,
+            chat_show_donations: self.chat_show_donations,
+        }
+    }
+
+    fn save_settings_if_changed(&mut self) {
+        let current = self.current_settings();
+        if current != self.last_saved_settings {
+            save_app_settings(&current);
+            self.last_saved_settings = current;
+        }
+    }
+}
+
+fn app_settings_path() -> Option<PathBuf> {
+    let base = std::env::var_os("LOCALAPPDATA")?;
+    Some(PathBuf::from(base).join("stream_viewer").join("settings.json"))
+}
+
+fn load_app_settings() -> AppSettings {
+    let Some(path) = app_settings_path() else {
+        return AppSettings::default();
+    };
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return AppSettings::default();
+    };
+    let mut settings: AppSettings = serde_json::from_str(&raw).unwrap_or_default();
+    settings.volume = if settings.volume.is_finite() {
+        settings.volume.round().clamp(0.0, 100.0)
+    } else {
+        80.0
+    };
+    settings
+}
+
+fn save_app_settings(settings: &AppSettings) {
+    let Some(path) = app_settings_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string_pretty(settings) {
+        let _ = std::fs::write(path, json);
     }
 }
 

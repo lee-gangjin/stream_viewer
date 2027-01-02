@@ -182,8 +182,14 @@ fn connect_and_loop(
         .into_client_request()
         .map_err(|e| format!("WS 요청 생성 실패: {e}"))?;
     let headers = req.headers_mut();
-    headers.insert("Origin", "https://chzzk.naver.com".parse().unwrap());
-    headers.insert("User-Agent", CHZZK_USER_AGENT.parse().unwrap());
+    headers.insert(
+        "Origin",
+        tungstenite::http::HeaderValue::from_static("https://chzzk.naver.com"),
+    );
+    headers.insert(
+        "User-Agent",
+        tungstenite::http::HeaderValue::from_static(CHZZK_USER_AGENT),
+    );
     if let Some(cookie) = cookie_header
         && let Ok(val) = cookie.parse()
     {

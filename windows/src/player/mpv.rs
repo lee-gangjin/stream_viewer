@@ -762,22 +762,6 @@ impl MpvPlayer {
         self.state.lock().clone()
     }
 
-    #[allow(dead_code)]
-    pub fn load_url(&self, url: &str) -> Result<()> {
-        self.load_url_with_headers(url, Some("https://chzzk.naver.com/"), None, None)
-    }
-
-    #[allow(dead_code)]
-    pub fn load_url_with_headers(
-        &self,
-        url: &str,
-        referer: Option<&str>,
-        origin: Option<&str>,
-        cookie: Option<&str>,
-    ) -> Result<()> {
-        self.load_url_with_mode(url, referer, origin, cookie, false, None)
-    }
-
     pub fn load_url_with_mode(
         &self,
         url: &str,
@@ -920,11 +904,21 @@ impl MpvPlayer {
 
     pub fn toggle_mute(&self) {
         let muted = self.state.lock().muted;
-        self.set_property_str("mute", if muted { "no" } else { "yes" });
+        self.set_muted(!muted);
+    }
+
+    pub fn set_muted(&self, muted: bool) {
+        self.state.lock().muted = muted;
+        self.set_property_str("mute", if muted { "yes" } else { "no" });
     }
 
     pub fn set_volume(&self, volume: f64) {
-        let clamped = volume.clamp(0.0, 100.0);
+        let clamped = if volume.is_finite() {
+            volume.clamp(0.0, 100.0)
+        } else {
+            80.0
+        };
+        self.state.lock().volume = clamped;
         self.set_property_str("volume", &format!("{clamped:.0}"));
     }
 

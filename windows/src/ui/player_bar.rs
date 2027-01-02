@@ -1329,6 +1329,7 @@ impl StreamViewerApp {
         let mut close_mini = false;
         let mut toggle_pause = false;
         let mut toggle_mute = false;
+        let mut new_volume: Option<f64> = None;
 
         let shadow = egui::Shadow {
             offset: [0, 8],
@@ -1344,6 +1345,22 @@ impl StreamViewerApp {
                 let (rect, _) =
                     ui.allocate_exact_size(Vec2::new(mini_w, mini_h), Sense::hover());
                 let hov = ui.rect_contains_pointer(rect);
+                if hov {
+                    let wheel_y: f32 = ctx.input(|i| {
+                        i.raw
+                            .events
+                            .iter()
+                            .filter_map(|e| match e {
+                                egui::Event::MouseWheel { delta, .. } => Some(delta.y),
+                                _ => None,
+                            })
+                            .sum()
+                    });
+                    if wheel_y.abs() > 0.1 {
+                        let step = if wheel_y > 0.0 { 5.0 } else { -5.0 };
+                        new_volume = Some((pb_state.volume + step).clamp(0.0, 100.0));
+                    }
+                }
                 let hov_t = ctx.animate_bool_with_time_and_easing(
                     ui.make_persistent_id("mini_player_hov"),
                     hov,
@@ -1653,7 +1670,18 @@ impl StreamViewerApp {
                                 toggle_mute = true;
                             }
 
-                            let text_w = ui.available_width().max(24.0);
+                            let vol_text = if pb_state.muted {
+                                "음소거".to_string()
+                            } else {
+                                format!("{:.0}%", pb_state.volume)
+                            };
+                            let vol_galley = ui.painter().layout_no_wrap(
+                                vol_text,
+                                font(FONT_META),
+                                with_alpha(TEXT_SECONDARY, hov_t),
+                            );
+                            let vol_w = vol_galley.size().x;
+                            let text_w = (ui.available_width() - vol_w - 6.0).max(24.0);
                             let mut label_job = LayoutJob::default();
                             label_job.wrap = TextWrapping::truncate_at_width(text_w);
                             label_job.append(
@@ -1679,6 +1707,14 @@ impl StreamViewerApp {
                             {
                                 expand = true;
                             }
+
+                            let (vr, _) =
+                                ui.allocate_exact_size(Vec2::new(vol_w, 24.0), Sense::hover());
+                            ui.painter().galley(
+                                Pos2::new(vr.left(), vr.center().y - vol_galley.size().y * 0.5),
+                                vol_galley,
+                                with_alpha(TEXT_SECONDARY, hov_t),
+                            );
                         });
                     });
                 }
@@ -1692,6 +1728,11 @@ impl StreamViewerApp {
                 );
             });
 
+        if let Some(v) = new_volume
+            && let Some(p) = &self.player
+        {
+            p.set_volume(v);
+        }
         if toggle_pause && let Some(p) = &self.player {
             p.toggle_pause();
         }

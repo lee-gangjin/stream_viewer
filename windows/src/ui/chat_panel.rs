@@ -16,8 +16,8 @@ use super::theme::{
     format_viewers, lerp_color, with_alpha,
 };
 use super::widgets::{
-    PillStyle, allocate_badge, error_banner, icon_button, paint_icon_close, paint_icon_gear,
-    pill_button_sized,
+    PillStyle, allocate_badge, error_banner, icon_button, measure_text, paint_icon_close,
+    paint_icon_gear, pill_button_sized,
 };
 
 impl StreamViewerApp {
@@ -611,8 +611,41 @@ impl StreamViewerApp {
                             self.chat_auto_scroll = true;
                         }
 
-                        if !self.chat_auto_scroll {
-                            let pill_w = 132.0;
+                        let last_seen_key = scroll_out.id.with("last_seen_msg_id");
+                        let latest_msg_id = self
+                            .chat_session
+                            .as_ref()
+                            .and_then(|s| s.messages.back().map(|m| m.id))
+                            .unwrap_or(0);
+                        if self.chat_auto_scroll {
+                            ctx.data_mut(|d| d.insert_temp(last_seen_key, latest_msg_id));
+                        } else {
+                            let last_seen_id: u64 =
+                                ctx.data(|d| d.get_temp(last_seen_key)).unwrap_or(latest_msg_id);
+                            let unread_count = self
+                                .chat_session
+                                .as_ref()
+                                .map(|s| {
+                                    s.messages
+                                        .iter()
+                                        .rev()
+                                        .take_while(|m| m.id > last_seen_id)
+                                        .filter(|m| {
+                                            show_don
+                                                || !matches!(m.kind, ChatMessageKind::Donation { .. })
+                                        })
+                                        .count()
+                                })
+                                .unwrap_or(0);
+                            let pill_label = if unread_count == 0 {
+                                "↓ 새 메시지 보기".to_string()
+                            } else if unread_count > 99 {
+                                "↓ 새 메시지 99+".to_string()
+                            } else {
+                                format!("↓ 새 메시지 {unread_count}개")
+                            };
+                            let text_w = measure_text(ui, &pill_label, bold_font(FONT_META)).x;
+                            let pill_w = text_w + 24.0;
                             let pill_rect = Rect::from_center_size(
                                 Pos2::new(feed_rect.center().x, feed_rect.bottom() - 22.0),
                                 Vec2::new(pill_w, 28.0),
@@ -635,13 +668,14 @@ impl StreamViewerApp {
                             ui.painter().text(
                                 pill_rect.center(),
                                 egui::Align2::CENTER_CENTER,
-                                "↓ 새 메시지 보기",
+                                pill_label,
                                 bold_font(FONT_META),
                                 ACCENT,
                             );
                             if resp.clicked() {
                                 self.chat_auto_scroll = true;
                                 self.chat_scroll_to_bottom = true;
+                                ctx.data_mut(|d| d.insert_temp(last_seen_key, latest_msg_id));
                             }
                         }
                     });

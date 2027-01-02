@@ -18,9 +18,10 @@ use super::theme::{
 };
 use super::widgets::{
     PillStyle, allocate_badge, custom_volume_slider, error_banner, icon_button, notice_banner,
-    paint_badge, paint_badge_right_aligned, paint_bottom_scrim, paint_icon_fullscreen,
-    paint_icon_gear, paint_icon_link, paint_icon_pin, paint_icon_play_pause, paint_icon_skip,
-    paint_icon_stop, paint_icon_theater, paint_icon_volume, paint_top_scrim, pill_button_sized,
+    paint_badge, paint_badge_right_aligned, paint_bottom_scrim, paint_icon_close,
+    paint_icon_fullscreen, paint_icon_gear, paint_icon_link, paint_icon_mini_player,
+    paint_icon_pin, paint_icon_play_pause, paint_icon_skip, paint_icon_stop, paint_icon_theater,
+    paint_icon_volume, paint_top_scrim, pill_button_sized,
 };
 use super::{MainView, StreamViewerApp};
 
@@ -949,6 +950,23 @@ impl StreamViewerApp {
                     }
                 }
 
+                // Mini-player (I)
+                if !is_fullscreen && self.current_media.is_some() {
+                    if icon_button(
+                        ui,
+                        ui.make_persistent_id("pb_mini_player"),
+                        Vec2::splat(30.0),
+                        true,
+                        Some(alpha),
+                        paint_icon_mini_player,
+                    )
+                    .on_hover_text("미니 플레이어 (I)")
+                    .clicked()
+                    {
+                        self.enter_mini_player(ctx);
+                    }
+                }
+
                 // Theater / Wide mode (W)
                 if !is_fullscreen {
                     let theater_on = self.theater_mode;
@@ -1091,7 +1109,7 @@ impl StreamViewerApp {
                         );
                         ui.label(
                             egui::RichText::new(
-                                "Space 재생 · M 음소거 · ↑↓ 볼륨\n←→ VOD 10초 · W 극장 · C 채팅\nJ 채팅입력 · T 사이드바 · A 고정 · F 전체",
+                                "Space 재생 · M 음소거 · ↑↓ 볼륨\n←→ VOD 10초 · W 극장 · C 채팅\nJ 채팅입력 · T 사이드바 · I 미니 · A 고정 · F 전체",
                             )
                             .font(font(FONT_META))
                             .color(TEXT_MUTED),
@@ -1259,4 +1277,402 @@ fn menu_item(ui: &mut egui::Ui, label: &str, selected: bool) -> bool {
     }
 
     resp.clicked()
+}
+
+impl StreamViewerApp {
+    pub(crate) fn render_mini_player(&mut self, ctx: &egui::Context) {
+        let Some(media) = self.current_media.clone() else {
+            return;
+        };
+        let pb_state = self.player.as_ref().map(|p| p.state()).unwrap_or_default();
+        let is_vod = media.is_vod();
+        let channel_name = media.channel_name().to_owned();
+        let title = media.title().to_owned();
+        let mini_w = (ctx.content_rect().width() - 40.0).clamp(240.0, 320.0);
+        let mini_h = if pb_state.audio_only {
+            64.0
+        } else {
+            (mini_w * 9.0 / 16.0).round()
+        };
+
+        let mut expand = false;
+        let mut close_mini = false;
+        let mut toggle_pause = false;
+        let mut toggle_mute = false;
+
+        let shadow = egui::Shadow {
+            offset: [0, 8],
+            blur: 24,
+            spread: 0,
+            color: Color32::from_rgba_unmultiplied(0, 0, 0, 175),
+        };
+
+        egui::Area::new(egui::Id::unique("mini_player_overlay"))
+            .order(egui::Order::Foreground)
+            .anchor(Align2::RIGHT_BOTTOM, Vec2::new(-20.0, -20.0))
+            .show(ctx, |ui| {
+                let (rect, _) =
+                    ui.allocate_exact_size(Vec2::new(mini_w, mini_h), Sense::hover());
+                let hov = ui.rect_contains_pointer(rect);
+                let hov_t = ctx.animate_bool_with_time_and_easing(
+                    ui.make_persistent_id("mini_player_hov"),
+                    hov,
+                    0.16,
+                    emath::easing::cubic_out,
+                );
+                let rim_color = lerp_color(border_hairline(), with_alpha(ACCENT, 0.55), hov_t);
+
+                if pb_state.audio_only {
+                    // Compact radio-mode bar instead of a blank black box
+                    ui.painter().add(shadow.as_shape(rect, CornerRadius::same(RADIUS_CARD)));
+                    ui.painter().rect(
+                        rect,
+                        CornerRadius::same(RADIUS_CARD),
+                        BG_SURFACE,
+                        Stroke::new(1.0, rim_color),
+                        StrokeKind::Inside,
+                    );
+
+                    let right_btns_w = 4.0 * 28.0 + 3.0 * 2.0 + 10.0;
+                    let body_rect = Rect::from_min_max(
+                        rect.min,
+                        Pos2::new((rect.right() - right_btns_w).max(rect.left()), rect.bottom()),
+                    );
+                    let body_resp = ui
+                        .interact(body_rect, ui.make_persistent_id("mini_radio_body"), Sense::click())
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .on_hover_text("플레이어로 돌아가기 (I)");
+                    if body_resp.clicked() {
+                        expand = true;
+                    }
+
+                    // Live/radio indicator dot + channel & title
+                    let text_left = body_rect.left() + 12.0;
+                    let text_w = (body_rect.right() - text_left - 8.0).max(40.0);
+                    ui.painter().circle_filled(
+                        Pos2::new(text_left + 4.0, rect.center().y - 9.0),
+                        4.0,
+                        ACCENT,
+                    );
+                    let mut ch_job = LayoutJob::default();
+                    ch_job.wrap = TextWrapping::truncate_at_width((text_w - 14.0).max(20.0));
+                    ch_job.append(
+                        &channel_name,
+                        0.0,
+                        TextFormat::simple(bold_font(FONT_BODY), TEXT_PRIMARY),
+                    );
+                    let ch_galley = ui.painter().layout_job(ch_job);
+                    ui.painter().galley(
+                        Pos2::new(text_left + 14.0, rect.center().y - 17.0),
+                        ch_galley,
+                        TEXT_PRIMARY,
+                    );
+
+                    let mut sub_job = LayoutJob::default();
+                    sub_job.wrap = TextWrapping::truncate_at_width(text_w);
+                    sub_job.append(
+                        if is_vod {
+                            format!("라디오 · VOD · {title}")
+                        } else {
+                            format!("라디오 모드 · {title}")
+                        }
+                        .as_str(),
+                        0.0,
+                        TextFormat::simple(font(FONT_META), TEXT_SECONDARY),
+                    );
+                    let sub_galley = ui.painter().layout_job(sub_job);
+                    ui.painter().galley(
+                        Pos2::new(text_left, rect.center().y + 3.0),
+                        sub_galley,
+                        TEXT_SECONDARY,
+                    );
+
+                    let btn_rect = Rect::from_min_max(
+                        Pos2::new(body_rect.right(), rect.top()),
+                        Pos2::new(rect.right() - 8.0, rect.bottom()),
+                    );
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(btn_rect), |ui| {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 2.0;
+                            if icon_button(
+                                ui,
+                                ui.make_persistent_id("mini_close_r"),
+                                Vec2::splat(28.0),
+                                true,
+                                None,
+                                |p, c, col| paint_icon_close(p, c, 4.2, col),
+                            )
+                            .on_hover_text("미니 플레이어 닫기")
+                            .clicked()
+                            {
+                                close_mini = true;
+                            }
+                            if icon_button(
+                                ui,
+                                ui.make_persistent_id("mini_expand_r"),
+                                Vec2::splat(28.0),
+                                true,
+                                None,
+                                |p, c, col| paint_icon_fullscreen(p, c, false, col),
+                            )
+                            .on_hover_text("플레이어로 돌아가기 (I)")
+                            .clicked()
+                            {
+                                expand = true;
+                            }
+                            if icon_button(
+                                ui,
+                                ui.make_persistent_id("mini_mute_r"),
+                                Vec2::splat(28.0),
+                                true,
+                                None,
+                                |p, c, col| {
+                                    paint_icon_volume(p, c, pb_state.muted, pb_state.volume, col)
+                                },
+                            )
+                            .on_hover_text(if pb_state.muted {
+                                "음소거 해제 (M)"
+                            } else {
+                                "음소거 (M)"
+                            })
+                            .clicked()
+                            {
+                                toggle_mute = true;
+                            }
+                            if icon_button(
+                                ui,
+                                ui.make_persistent_id("mini_play_r"),
+                                Vec2::splat(28.0),
+                                true,
+                                None,
+                                |p, c, col| paint_icon_play_pause(p, c, pb_state.paused, col),
+                            )
+                            .on_hover_text(if pb_state.paused { "재생" } else { "일시정지" })
+                            .clicked()
+                            {
+                                toggle_pause = true;
+                            }
+                        });
+                    });
+                    return;
+                }
+
+                // 16:9 video mini-player
+                ui.painter().add(shadow.as_shape(rect, CornerRadius::same(RADIUS_BADGE)));
+                ui.painter().rect_filled(rect, CornerRadius::ZERO, Color32::BLACK);
+
+                if let Some(player) = &self.player
+                    && pb_state.has_video
+                {
+                    let bridge = player.bridge();
+                    let cb = egui::PaintCallback {
+                        rect,
+                        callback: Arc::new(egui_glow::CallbackFn::new(move |info, painter| {
+                            bridge.paint(
+                                painter.gl(),
+                                info.viewport_in_pixels(),
+                                info.clip_rect_in_pixels(),
+                            );
+                        })),
+                    };
+                    ui.painter().add(cb);
+                } else {
+                    let status = if self.resolving_stream {
+                        "불러오는 중..."
+                    } else if self.stream_error.is_some() || pb_state.last_error.is_some() {
+                        "재생 오류"
+                    } else {
+                        "연결 중..."
+                    };
+                    ui.painter().text(
+                        rect.center(),
+                        Align2::CENTER_CENTER,
+                        status,
+                        font(FONT_META),
+                        TEXT_SECONDARY,
+                    );
+                }
+
+                let top_rect = Rect::from_min_max(
+                    rect.min,
+                    Pos2::new(rect.right(), rect.top() + 36.0),
+                );
+                let bottom_rect = Rect::from_min_max(
+                    Pos2::new(rect.left(), rect.bottom() - 40.0),
+                    rect.max,
+                );
+
+                // Hover scrims (drawn below badges/controls so text stays crisp)
+                if hov_t > 0.02 {
+                    paint_top_scrim(ui.painter(), rect, 48.0, (190.0 * hov_t).round() as u8);
+                    paint_bottom_scrim(
+                        ui.painter(),
+                        rect,
+                        56.0,
+                        0.0,
+                        (210.0 * hov_t).round() as u8,
+                    );
+                }
+
+                // Subtle always-on badge (top-left)
+                paint_badge(
+                    ui.painter(),
+                    Pos2::new(rect.left() + 8.0, rect.top() + 8.0),
+                    if is_vod { "VOD" } else { "LIVE" },
+                    bold_font(FONT_META),
+                    if is_vod { bg_overlay() } else { LIVE_RED },
+                    Color32::WHITE,
+                    6.0,
+                    20.0,
+                    RADIUS_BADGE,
+                );
+
+                // Click video surface to return to full Player view
+                let on_top_btns = ctx.input(|i| {
+                    i.pointer.hover_pos().is_some_and(|p| {
+                        Rect::from_min_max(
+                            Pos2::new(rect.right() - 72.0, rect.top()),
+                            Pos2::new(rect.right(), top_rect.bottom()),
+                        )
+                        .contains(p)
+                            || bottom_rect.contains(p)
+                    })
+                });
+                let body_resp = ui
+                    .interact(rect, ui.make_persistent_id("mini_video_body"), Sense::click())
+                    .on_hover_cursor(CursorIcon::PointingHand);
+                if !on_top_btns && body_resp.clicked() {
+                    expand = true;
+                }
+
+                // Hover controls
+                if hov_t > 0.02 {
+
+                    // Top-right: expand & close buttons
+                    let top_btns_rect = Rect::from_min_max(
+                        Pos2::new(rect.right() - 72.0, rect.top() + 4.0),
+                        Pos2::new(rect.right() - 6.0, rect.top() + 34.0),
+                    );
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(top_btns_rect), |ui| {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 2.0;
+                            if icon_button(
+                                ui,
+                                ui.make_persistent_id("mini_close"),
+                                Vec2::splat(28.0),
+                                true,
+                                Some(hov_t),
+                                |p, c, col| paint_icon_close(p, c, 4.4, col),
+                            )
+                            .on_hover_text("미니 플레이어 닫기")
+                            .clicked()
+                            {
+                                close_mini = true;
+                            }
+                            if icon_button(
+                                ui,
+                                ui.make_persistent_id("mini_expand"),
+                                Vec2::splat(28.0),
+                                true,
+                                Some(hov_t),
+                                |p, c, col| paint_icon_fullscreen(p, c, false, col),
+                            )
+                            .on_hover_text("플레이어로 돌아가기 (I)")
+                            .clicked()
+                            {
+                                expand = true;
+                            }
+                        });
+                    });
+
+                    // Bottom controls: play/pause + mute + truncated streamer name
+                    let bot_inner = bottom_rect.shrink2(Vec2::new(6.0, 4.0));
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(bot_inner), |ui| {
+                        ui.horizontal_centered(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            if icon_button(
+                                ui,
+                                ui.make_persistent_id("mini_play"),
+                                Vec2::splat(28.0),
+                                true,
+                                Some(hov_t),
+                                |p, c, col| paint_icon_play_pause(p, c, pb_state.paused, col),
+                            )
+                            .on_hover_text(if pb_state.paused { "재생" } else { "일시정지" })
+                            .clicked()
+                            {
+                                toggle_pause = true;
+                            }
+                            if icon_button(
+                                ui,
+                                ui.make_persistent_id("mini_mute"),
+                                Vec2::splat(28.0),
+                                true,
+                                Some(hov_t),
+                                |p, c, col| {
+                                    paint_icon_volume(p, c, pb_state.muted, pb_state.volume, col)
+                                },
+                            )
+                            .on_hover_text(if pb_state.muted {
+                                "음소거 해제 (M)"
+                            } else {
+                                "음소거 (M)"
+                            })
+                            .clicked()
+                            {
+                                toggle_mute = true;
+                            }
+
+                            let text_w = ui.available_width().max(24.0);
+                            let mut label_job = LayoutJob::default();
+                            label_job.wrap = TextWrapping::truncate_at_width(text_w);
+                            label_job.append(
+                                &channel_name,
+                                0.0,
+                                TextFormat::simple(
+                                    bold_font(FONT_META),
+                                    with_alpha(TEXT_PRIMARY, hov_t),
+                                ),
+                            );
+                            let g = ui.painter().layout_job(label_job);
+                            let (tr, tresp) =
+                                ui.allocate_exact_size(Vec2::new(text_w, 24.0), Sense::click());
+                            ui.painter().galley(
+                                Pos2::new(tr.left(), tr.center().y - g.size().y * 0.5),
+                                g,
+                                with_alpha(TEXT_PRIMARY, hov_t),
+                            );
+                            if tresp
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                                .on_hover_text("플레이어로 돌아가기 (I)")
+                                .clicked()
+                            {
+                                expand = true;
+                            }
+                        });
+                    });
+                }
+
+                // Crisp outer border over the blitted video frame
+                ui.painter().rect_stroke(
+                    rect,
+                    CornerRadius::ZERO,
+                    Stroke::new(1.0, rim_color),
+                    StrokeKind::Inside,
+                );
+            });
+
+        if toggle_pause && let Some(p) = &self.player {
+            p.toggle_pause();
+        }
+        if toggle_mute && let Some(p) = &self.player {
+            p.toggle_mute();
+        }
+        if close_mini {
+            self.close_mini_player();
+        } else if expand {
+            self.view = MainView::Player;
+            self.last_pointer_move = Instant::now();
+        }
+    }
 }

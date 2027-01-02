@@ -127,6 +127,7 @@ pub struct StreamViewerApp {
     pub(crate) thumbs: ThumbnailCache,
 
     pub(crate) view: MainView,
+    pub(crate) last_browse_view: MainView,
     pub(crate) feed_mode: FeedMode,
     pub(crate) live_sort: LiveSort,
     pub(crate) search_input: String,
@@ -223,6 +224,7 @@ impl StreamViewerApp {
             player_init_error,
             thumbs: ThumbnailCache::new(),
             view: MainView::Home,
+            last_browse_view: MainView::Home,
             feed_mode: FeedMode::Popular,
             live_sort: LiveSort::Popular,
             search_input: String::new(),
@@ -372,6 +374,36 @@ impl StreamViewerApp {
             ResolvedMedia::Live(s) => Some(s.channel_id.as_str()),
             ResolvedMedia::Vod(_) => None,
         }
+    }
+
+    pub(crate) fn mini_player_visible(&self) -> bool {
+        self.view != MainView::Player && self.current_media.is_some()
+    }
+
+    pub(crate) fn enter_mini_player(&mut self, ctx: &egui::Context) {
+        if self.current_media.is_none() {
+            return;
+        }
+        let is_fs = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+        if is_fs {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+        }
+        self.theater_mode = false;
+        self.view = match self.last_browse_view {
+            MainView::Channel if self.channel_page.is_some() => MainView::Channel,
+            _ => MainView::Home,
+        };
+    }
+
+    pub(crate) fn close_mini_player(&mut self) {
+        if let Some(p) = &self.player {
+            p.stop();
+        }
+        self.chat_session = None;
+        self.current_media = None;
+        self.stream_error = None;
+        self.player_notice = None;
+        self.vod_seek_drag = None;
     }
 
     pub(crate) fn add_recent_search(&mut self, query: &str) {
@@ -1086,6 +1118,7 @@ impl StreamViewerApp {
             return;
         }
         let mut toggle_aot = false;
+        let mut toggle_mini = false;
         let is_vod = self.current_media.as_ref().is_some_and(ResolvedMedia::is_vod);
         ctx.input(|i| {
             if i.key_pressed(egui::Key::Space)
@@ -1156,9 +1189,20 @@ impl StreamViewerApp {
                 let is_fs = i.viewport().fullscreen.unwrap_or(false);
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!is_fs));
             }
+            if i.key_pressed(egui::Key::I) && self.current_media.is_some() {
+                toggle_mini = true;
+            }
         });
         if toggle_aot {
             self.toggle_always_on_top(ctx);
+        }
+        if toggle_mini {
+            if self.view == MainView::Player {
+                self.enter_mini_player(ctx);
+            } else {
+                self.view = MainView::Player;
+                self.last_pointer_move = Instant::now();
+            }
         }
     }
 
@@ -1170,9 +1214,21 @@ impl StreamViewerApp {
             return;
         };
 
+        let bottom_offset = if self.mini_player_visible() {
+            let mini_h = if self.player.as_ref().is_some_and(|p| p.state().audio_only) {
+                64.0
+            } else {
+                let w = (ctx.content_rect().width() - 40.0).clamp(240.0, 320.0);
+                (w * 9.0 / 16.0).round()
+            };
+            -(20.0 + mini_h + 12.0)
+        } else {
+            -20.0
+        };
+
         egui::Area::new(egui::Id::unique("global_auth_toast"))
             .order(Order::Foreground)
-            .anchor(Align2::RIGHT_BOTTOM, Vec2::new(-20.0, -20.0))
+            .anchor(Align2::RIGHT_BOTTOM, Vec2::new(-20.0, bottom_offset))
             .show(ctx, |ui| {
                 ui.set_max_width(440.0);
                 egui::Frame::new()
@@ -1213,16 +1269,27 @@ impl eframe::App for StreamViewerApp {
             self.render_chat_panel(ui, &ctx);
         }
 
+        if matches!(self.view, MainView::Home | MainView::Channel) {
+            self.last_browse_view = self.view;
+        }
+
         match self.view {
             MainView::Home => self.render_home(ui, &ctx),
             MainView::Channel => self.render_channel(ui, &ctx),
             MainView::Player => self.render_player(ui, &ctx, is_fullscreen),
         }
 
+        let mini_visible = self.mini_player_visible();
+        if mini_visible {
+            self.render_mini_player(&ctx);
+        }
+
         // Keep draining libmpv render updates when video isn't visible so audio doesn't stall.
         if let Some(player) = &self.player {
             let pb_state = player.state();
-            if pb_state.has_video && (self.view != MainView::Player || pb_state.audio_only) {
+            let video_rendered =
+                (self.view == MainView::Player || mini_visible) && !pb_state.audio_only;
+            if pb_state.has_video && !video_rendered {
                 let bridge = player.bridge();
                 let cb_rect =
                     egui::Rect::from_min_size(ui.painter().clip_rect().min, Vec2::splat(1.0));

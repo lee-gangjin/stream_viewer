@@ -781,6 +781,21 @@ pub fn paint_icon_theater(painter: &egui::Painter, c: Pos2, active: bool, color:
     }
 }
 
+pub fn paint_icon_mini_player(painter: &egui::Painter, c: Pos2, color: Color32) {
+    let rect = Rect::from_center_size(c, Vec2::new(15.0, 10.5));
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(2),
+        Stroke::new(1.6, color),
+        StrokeKind::Inside,
+    );
+    let pip = Rect::from_min_max(
+        Pos2::new(rect.right() - 7.0, rect.bottom() - 5.5),
+        Pos2::new(rect.right() - 1.5, rect.bottom() - 1.5),
+    );
+    painter.rect_filled(pip, CornerRadius::same(1), color);
+}
+
 pub fn paint_icon_download(painter: &egui::Painter, c: Pos2, color: Color32) {
     let s = Stroke::new(1.7, color);
     painter.line_segment([Pos2::new(c.x, c.y - 6.0), Pos2::new(c.x, c.y + 2.5)], s);
